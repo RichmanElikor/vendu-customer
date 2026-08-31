@@ -1,98 +1,135 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
-
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
-}
+import { useState } from "react";
+import { View, Text, FlatList, Pressable, StyleSheet } from "react-native";
+import { Link, Redirect, useRouter } from "expo-router";
+import { useAuth } from "../context/AuthContext";
+import { useLocation } from "../context/LocationContext";
+import { PLACEHOLDER_CATEGORIES } from "../constants/categories";
 
 export default function HomeScreen() {
+  const { user } = useAuth();
+  const { deliveryAddress, isLoading } = useLocation();
+  const router = useRouter();
+
+  if (isLoading) {
+    return null;
+  }
+
+  if (!deliveryAddress) {
+    return <Redirect href="/address" />;
+  }
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
+    <View style={styles.container}>
+      {/* Header */}
+      <View style={styles.header}>
+        <Text style={styles.logo}>Vendu</Text>
+        {!user && (
+          <Link href="/login" style={styles.loginLink}>
+            Log in
+          </Link>
+        )}
+      </View>
 
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
+      {/* Address bar */}
+      <Pressable
+        style={styles.addressBar}
+        onPress={() => router.push("/address")}>
+        <Text style={styles.pin}>📍</Text>
+        <Text style={styles.addressText} numberOfLines={1}>
+          {deliveryAddress.address}
+        </Text>
+        <Text style={styles.chevron}>⌄</Text>
+      </Pressable>
 
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
+      {/* Simple static banner */}
+      <View style={styles.banner}>
+        <Text style={styles.bannerTitle}>Your market, delivered fast</Text>
+        <Text style={styles.bannerSubtitle}>
+          Fresh products from trusted vendors in your local markets.
+        </Text>
+        <Pressable style={styles.bannerButton} onPress={() => router.push("/explore")}>
+          <Text style={styles.bannerButtonText}>Shop Now →</Text>
+        </Pressable>
+      </View>
 
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+      {/* Categories */}
+      <Text style={styles.sectionTitle}>Shop by category</Text>
+      <FlatList
+        data={PLACEHOLDER_CATEGORIES}
+        keyExtractor={(item) => item.id}
+        numColumns={3}
+        columnWrapperStyle={{ gap: 12 }}
+        contentContainerStyle={{ gap: 12, paddingBottom: 24 }}
+        renderItem={({ item }) => (
+          <Link
+            href={`/category/${encodeURIComponent(item.name)}`}
+            asChild
+            style={{ flex: 1 }}>
+            <Pressable style={styles.catCard}>
+              <Text style={styles.catEmoji}>{item.emoji}</Text>
+              <Text style={styles.catName}>{item.name}</Text>
+            </Pressable>
+          </Link>
+        )}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  container: { flex: 1, paddingTop: 60, paddingHorizontal: 16 },
+  header: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  logo: { fontSize: 26, fontWeight: "bold" },
+  loginLink: { color: "#e2672a", fontWeight: "600" },
+
+  addressBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#e5e5e5",
+    padding: 14,
+    marginBottom: 20,
+    gap: 8,
+  },
+  pin: { fontSize: 16 },
+  addressText: { flex: 1, fontSize: 15, fontWeight: "500" },
+  chevron: { fontSize: 16, color: "#888" },
+
+  banner: {
+    backgroundColor: "#f9e9b0",
+    borderRadius: 18,
+    padding: 20,
+    marginBottom: 24,
+  },
+  bannerTitle: { fontSize: 20, fontWeight: "800", marginBottom: 6 },
+  bannerSubtitle: { color: "#555", marginBottom: 16, lineHeight: 20 },
+  bannerButton: {
+    backgroundColor: "#5b2ca0",
+    alignSelf: "flex-start",
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+  },
+  bannerButtonText: { color: "#fff", fontWeight: "700" },
+
+  sectionTitle: { fontSize: 16, fontWeight: "700", marginBottom: 12 },
+  catCard: {
     flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
+    backgroundColor: "#f4ece3",
+    borderRadius: 14,
+    padding: 14,
+    minHeight: 90,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
   },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+  catEmoji: { fontSize: 28 },
+  catName: { fontWeight: "700", fontSize: 12, textAlign: "center" },
 });
