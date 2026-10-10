@@ -1,16 +1,51 @@
-import { useState } from "react";
-import { View, Text, FlatList, Pressable, StyleSheet } from "react-native";
+import { useState, useEffect } from "react";
+import { View, Text, FlatList, Pressable, StyleSheet, ActivityIndicator } from "react-native";
 import { Link, Redirect, useRouter } from "expo-router";
 import { useAuth } from "../context/AuthContext";
 import { useLocation } from "../context/LocationContext";
-import { PLACEHOLDER_CATEGORIES } from "../constants/categories";
+import { apiRequest } from "../api/client";
+
+type Category = { name: string; emoji: string };
+
+// Simple emoji lookup so category cards still look friendly —
+// falls back to a generic icon for anything not listed here.
+const CATEGORY_EMOJIS: Record<string, string> = {
+  Dairy: "🥛",
+  Produce: "🥬",
+  Meat: "🍗",
+  Grains: "🌾",
+  Beverages: "🥤",
+  Snacks: "🍪",
+};
 
 export default function HomeScreen() {
-  const { user } = useAuth();
-  const { deliveryAddress, isLoading } = useLocation();
+  const { user, logout } = useAuth();
+  const { deliveryAddress, isLoading: locationLoading } = useLocation();
   const router = useRouter();
 
-  if (isLoading) {
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+
+  useEffect(() => {
+    if (!deliveryAddress) return;
+
+    (async () => {
+      try {
+        const products = await apiRequest("/products/catalog");
+        const uniqueNames = [...new Set(products.map((p: any) => p.category))] as string[];
+        setCategories(
+          uniqueNames.map((name) => ({ name, emoji: CATEGORY_EMOJIS[name] || "🛒" }))
+        );
+      } catch (err: any) {
+        setCatalogError(err.message || "Couldn't load categories");
+      } finally {
+        setCatalogLoading(false);
+      }
+    })();
+  }, [deliveryAddress]);
+
+  if (locationLoading) {
     return null;
   }
 
@@ -20,20 +55,20 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <Text style={styles.logo}>Vendu</Text>
-        {!user && (
+        {!user ? (
           <Link href="/login" style={styles.loginLink}>
             Log in
           </Link>
+        ) : (
+          <Pressable onPress={logout}>
+            <Text style={styles.loginLink}>Hi {user.name.split(" ")[0]} · Log out</Text>
+          </Pressable>
         )}
       </View>
 
-      {/* Address bar */}
-      <Pressable
-        style={styles.addressBar}
-        onPress={() => router.push("/address")}>
+      <Pressable style={styles.addressBar} onPress={() => router.push("/address")}>
         <Text style={styles.pin}>📍</Text>
         <Text style={styles.addressText} numberOfLines={1}>
           {deliveryAddress.address}
@@ -41,37 +76,39 @@ export default function HomeScreen() {
         <Text style={styles.chevron}>⌄</Text>
       </Pressable>
 
-      {/* Simple static banner */}
       <View style={styles.banner}>
         <Text style={styles.bannerTitle}>Your market, delivered fast</Text>
         <Text style={styles.bannerSubtitle}>
           Fresh products from trusted vendors in your local markets.
         </Text>
-        <Pressable style={styles.bannerButton} onPress={() => router.push("/explore")}>
-          <Text style={styles.bannerButtonText}>Shop Now →</Text>
-        </Pressable>
       </View>
 
-      {/* Categories */}
       <Text style={styles.sectionTitle}>Shop by category</Text>
-      <FlatList
-        data={PLACEHOLDER_CATEGORIES}
-        keyExtractor={(item) => item.id}
-        numColumns={3}
-        columnWrapperStyle={{ gap: 12 }}
-        contentContainerStyle={{ gap: 12, paddingBottom: 24 }}
-        renderItem={({ item }) => (
-          <Link
-            href={`/category/${encodeURIComponent(item.name)}`}
-            asChild
-            style={{ flex: 1 }}>
-            <Pressable style={styles.catCard}>
-              <Text style={styles.catEmoji}>{item.emoji}</Text>
-              <Text style={styles.catName}>{item.name}</Text>
-            </Pressable>
-          </Link>
-        )}
-      />
+
+      {catalogLoading ? (
+        <ActivityIndicator style={{ marginTop: 20 }} />
+      ) : catalogError ? (
+        <Text style={styles.error}>{catalogError}</Text>
+      ) : (
+        <FlatList
+          data={categories}
+          keyExtractor={(item) => item.name}
+          numColumns={3}
+          columnWrapperStyle={{ gap: 12 }}
+          contentContainerStyle={{ gap: 12, paddingBottom: 24 }}
+          renderItem={({ item }) => (
+            <Link
+              href={`/category/${encodeURIComponent(item.name)}`}
+              asChild
+              style={{ flex: 1 }}>
+              <Pressable style={styles.catCard}>
+                <Text style={styles.catEmoji}>{item.emoji}</Text>
+                <Text style={styles.catName}>{item.name}</Text>
+              </Pressable>
+            </Link>
+          )}
+        />
+      )}
     </View>
   );
 }
@@ -86,7 +123,6 @@ const styles = StyleSheet.create({
   },
   logo: { fontSize: 26, fontWeight: "bold" },
   loginLink: { color: "#e2672a", fontWeight: "600" },
-
   addressBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -101,7 +137,6 @@ const styles = StyleSheet.create({
   pin: { fontSize: 16 },
   addressText: { flex: 1, fontSize: 15, fontWeight: "500" },
   chevron: { fontSize: 16, color: "#888" },
-
   banner: {
     backgroundColor: "#f9e9b0",
     borderRadius: 18,
@@ -109,17 +144,9 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   bannerTitle: { fontSize: 20, fontWeight: "800", marginBottom: 6 },
-  bannerSubtitle: { color: "#555", marginBottom: 16, lineHeight: 20 },
-  bannerButton: {
-    backgroundColor: "#5b2ca0",
-    alignSelf: "flex-start",
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 10,
-  },
-  bannerButtonText: { color: "#fff", fontWeight: "700" },
-
+  bannerSubtitle: { color: "#555", lineHeight: 20 },
   sectionTitle: { fontSize: 16, fontWeight: "700", marginBottom: 12 },
+  error: { color: "red", marginTop: 12 },
   catCard: {
     flex: 1,
     backgroundColor: "#f4ece3",
