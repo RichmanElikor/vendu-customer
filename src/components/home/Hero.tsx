@@ -18,7 +18,7 @@ import { colors } from "../../constants/vendu";
 // To show the market photo: save it as assets/images/market-hero.jpg,
 // then swap these two lines.
 // const HERO_IMAGE: ImageSourcePropType | null = null;
-const HERO_IMAGE: ImageSourcePropType | null = require("../../../assets/images/market-hero.jpg");
+const HERO_IMAGE: ImageSourcePropType | null = require("../../assets/images/market-hero.jpg");
 
 const TOP_ROW = 48;
 const TAG_H = 84;
@@ -117,11 +117,11 @@ export default function Hero({
   return (
     <View style={[styles.hero, { paddingTop: padTop }]}>
       {HERO_IMAGE ? (
-        <>
-          <ImageBackground source={HERO_IMAGE} style={StyleSheet.absoluteFill} resizeMode="cover" />
-          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(42,15,79,0.68)" }]} />
-        </>
-      ) : null}
+      <>
+        <ImageBackground source={HERO_IMAGE} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(42,15,79,0.68)" }]} />
+      </>
+    ) : null}
 
       <View style={styles.topRow}>
         <Pressable style={styles.address} onPress={onAddressPress} accessibilityLabel="Change delivery address">
