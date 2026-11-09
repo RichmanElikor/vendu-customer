@@ -67,23 +67,19 @@ const HOW_IT_WORKS = [
   { n: 3, title: "A rider brings it", sub: "Follow your order to your door." },
 ];
 
-function buildFeed(listings: any[]): FeedItem[] {
-  const byProduct = new Map<string, FeedItem>();
-  for (const l of listings) {
-    if (!l.inStock || !l.product) continue;
-    const price = Number(l.price);
-    const existing = byProduct.get(l.product.id);
-    if (!existing || price < existing.price) {
-      byProduct.set(l.product.id, {
-        productId: l.product.id,
-        name: l.product.name,
-        description: l.product.description ?? null,
-        imageUrl: l.product.imageUrl ?? null,
-        price,
-      });
-    }
-  }
-  return Array.from(byProduct.values());
+function buildFeed(products: any[]): FeedItem[] {
+  return products
+    .filter((p) => p.units && p.units.length > 0)
+    .map((p) => {
+      const u = p.units[0]; // the first unit is the one shown in lists
+      return {
+        productId: p.id,
+        name: p.name,
+        description: `1 ${u.label.toLowerCase()}${u.detail ? " · " + u.detail : ""}`,
+        imageUrl: p.imageUrl ?? null,
+        price: u.price,
+      };
+    });
 }
 
 function Thumb({ name, imageUrl }: { name: string; imageUrl?: string | null }) {
@@ -198,9 +194,9 @@ export default function HomeScreen() {
     setFeedState("loading");
     (async () => {
       try {
-        const listings = await apiRequest("/products/listings");
+        const products = await apiRequest("/browse");
         if (!cancelled) {
-          setFeed(buildFeed(listings));
+          setFeed(buildFeed(products));
           setFeedState("ready");
         }
       } catch {
@@ -408,6 +404,19 @@ const styles = StyleSheet.create({
   rowName: { fontSize: 16, fontWeight: "700", color: colors.ink },
   rowSub: { fontSize: 13, color: colors.muted, marginTop: 1 },
   rowPrice: { fontSize: 15, fontWeight: "800", color: colors.ink },
+
+  riderCard: { backgroundColor: colors.lavender, borderRadius: 24, padding: 16 },
+  riderTop: { flexDirection: "row", alignItems: "center", gap: 12 },
+  avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.purpleDark, alignItems: "center", justifyContent: "center" },
+  avatarText: { color: "#fff", fontSize: 20, fontWeight: "800" },
+  riderName: { fontSize: 17, fontWeight: "800", color: colors.ink },
+  riderSub: { fontSize: 13, color: colors.muted },
+  callBtn: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.purple, alignItems: "center", justifyContent: "center" },
+  stepsRow: { flexDirection: "row", gap: 8, marginTop: 16 },
+  stepBar: { height: 6, borderRadius: 3, backgroundColor: "#D9CCF0", marginBottom: 8 },
+  stepBarOn: { backgroundColor: colors.purple },
+  stepLabel: { fontSize: 12, color: colors.muted },
+  stepLabelOn: { color: colors.ink, fontWeight: "800" },
 
   bundle: { width: 240, borderRadius: 24, padding: 18 },
   bundleTitle: { fontSize: 17, fontWeight: "800" },
