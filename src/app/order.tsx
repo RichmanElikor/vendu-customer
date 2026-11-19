@@ -12,11 +12,12 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiRequest } from "../api/client";
 import { useCart } from "../context/CartContext";
+import { CartSheet } from "../components/CartSheet";
 import { colors, formatNaira, formatQty } from "../constants/vendu";
 
 type Unit = { id: string; label: string; detail: string | null; price: number };
@@ -187,6 +188,11 @@ export default function OrderScreen() {
   const [cat, setCat] = useState("All");
   const [openId, setOpenId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [cartOpen, setCartOpen] = useState(false);
+  const { cart } = useLocalSearchParams<{ cart?: string }>();
+  useEffect(() => {
+    if (cart === "1") setCartOpen(true);
+  }, [cart]);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -346,7 +352,7 @@ export default function OrderScreen() {
           <Ionicons name="home-outline" size={28} color={colors.purple} />
         </Pressable>
 
-        <Pressable style={styles.cartPill} onPress={() => router.push("/cart")}>
+        <Pressable style={styles.cartPill} onPress={() => setCartOpen(true)}>
           <View style={styles.cartIcon}>
             <Ionicons name="bag-handle-outline" size={22} color={colors.white} />
             {count > 0 ? (
@@ -362,6 +368,15 @@ export default function OrderScreen() {
           <Ionicons name="clipboard-outline" size={28} color={colors.purple} />
         </Pressable>
       </View>
+
+      <CartSheet
+        visible={cartOpen}
+        onClose={() => setCartOpen(false)}
+        onCheckout={() => {
+          setCartOpen(false);
+          router.push("/checkout");
+        }}
+      />
     </View>
   );
 }
