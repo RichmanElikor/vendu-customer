@@ -17,3 +17,7 @@ export function formatNaira(value: number | string, decimals = true) {
   const d = decimals ? 2 : 0;
   return `₦${n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
 }
+
+export function formatQty(n: number) {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}

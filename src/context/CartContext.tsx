@@ -1,20 +1,26 @@
 import { createContext, useContext, useState, ReactNode } from "react";
 
-type CartItem = {
-  listingId: string;
+// One line in the cart = one product in ONE unit (e.g. Garri, Paint).
+// The price shown here is only for display. The server recalculates
+// the real price when the order is placed.
+export type CartItem = {
+  unitId: string;
   productId: string;
   name: string;
+  unitLabel: string; // "Bag", "Paint", "Cup"
+  unitDetail?: string | null; // "50kg"
   price: number;
-  quantity: number;
+  quantity: number; // goes up in halves: 0.5, 1, 1.5 ...
 };
 
 type CartContextType = {
   items: CartItem[];
-  addItem: (item: Omit<CartItem, "quantity">) => void;
-  updateQuantity: (listingId: string, quantity: number) => void;
-  removeItem: (listingId: string) => void;
+  addItem: (item: Omit<CartItem, "quantity">, quantity?: number) => void;
+  updateQuantity: (unitId: string, quantity: number) => void;
+  removeItem: (unitId: string) => void;
   clearCart: () => void;
   total: number;
+  count: number; // number of different PRODUCTS (not units)
 };
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
@@ -22,30 +28,30 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
 
-  function addItem(item: Omit<CartItem, "quantity">) {
+  function addItem(item: Omit<CartItem, "quantity">, quantity = 1) {
     setItems((prev) => {
-      const existing = prev.find((i) => i.listingId === item.listingId);
+      const existing = prev.find((i) => i.unitId === item.unitId);
       if (existing) {
         return prev.map((i) =>
-          i.listingId === item.listingId ? { ...i, quantity: i.quantity + 1 } : i
+          i.unitId === item.unitId ? { ...i, quantity: i.quantity + quantity } : i
         );
       }
-      return [...prev, { ...item, quantity: 1 }];
+      return [...prev, { ...item, quantity }];
     });
   }
 
-  function updateQuantity(listingId: string, quantity: number) {
-    if (quantity <= 0) {
-      removeItem(listingId);
+  function updateQuantity(unitId: string, quantity: number) {
+    if (quantity < 0.5) {
+      removeItem(unitId);
       return;
     }
     setItems((prev) =>
-      prev.map((i) => (i.listingId === listingId ? { ...i, quantity } : i))
+      prev.map((i) => (i.unitId === unitId ? { ...i, quantity } : i))
     );
   }
 
-  function removeItem(listingId: string) {
-    setItems((prev) => prev.filter((i) => i.listingId !== listingId));
+  function removeItem(unitId: string) {
+    setItems((prev) => prev.filter((i) => i.unitId !== unitId));
   }
 
   function clearCart() {
@@ -53,9 +59,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }
 
   const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  // 2 bags of rice = 1 product. Rice + garri = 2 products.
+  const count = new Set(items.map((i) => i.productId)).size;
 
   return (
-    <CartContext.Provider value={{ items, addItem, updateQuantity, removeItem, clearCart, total }}>
+    <CartContext.Provider
+      value={{ items, addItem, updateQuantity, removeItem, clearCart, total, count }}>
       {children}
     </CartContext.Provider>
   );
