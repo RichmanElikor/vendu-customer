@@ -18,6 +18,14 @@ import { colors, formatNaira, formatQty } from "../constants/vendu";
 // How much of the screen the cart covers. Lower = more dimmed space above.
 const SHEET_RATIO = 0.76;
 
+function Check({ on }: { on: boolean }) {
+  return (
+    <View style={[styles.check, on && styles.checkOn]}>
+      {on ? <Ionicons name="checkmark" size={16} color={colors.white} /> : null}
+    </View>
+  );
+}
+
 export function CartSheet({
   visible,
   onClose,
@@ -27,10 +35,27 @@ export function CartSheet({
   onClose: () => void;
   onCheckout: () => void;
 }) {
-  const { items, updateQuantity, removeItem, total, count } = useCart();
+  const { items, updateQuantity, removeItems, total, count, preferredVendor, setPreferredVendor } = useCart();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const sheetH = Math.round(height * SHEET_RATIO);
+
+  const [selected, setSelected] = useState<string[]>([]);
+  const ids = items.map((i) => i.unitId);
+  const picked = selected.filter((id) => ids.includes(id));
+  const allPicked = items.length > 0 && picked.length === items.length;
+
+  function toggle(id: string) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+  function toggleAll() {
+    setSelected(allPicked ? [] : ids);
+  }
+  function trash() {
+    if (picked.length === 0) return;
+    removeItems(picked);
+    setSelected([]);
+  }
 
   const [mounted, setMounted] = useState(visible);
   const slide = useRef(new Animated.Value(sheetH)).current; // 0 = fully open
@@ -86,7 +111,7 @@ export function CartSheet({
 
   return (
     <View style={styles.overlay}>
-      {/* Dimmed Order page behind: tap to close */}
+      {/* Dimmed Order page behind: tap to close and keep shopping */}
       <Animated.View style={[StyleSheet.absoluteFill, styles.dim, { opacity: dim }]}>
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close cart" />
       </Animated.View>
@@ -119,6 +144,18 @@ export function CartSheet({
           </View>
         </View>
 
+        {preferredVendor ? (
+          <View style={styles.vendorRow}>
+            <Ionicons name="storefront-outline" size={18} color={colors.purple} />
+            <Text style={styles.vendorText} numberOfLines={1}>
+              Rebooking <Text style={{ fontWeight: "800" }}>{preferredVendor.name}</Text>
+            </Text>
+            <Pressable onPress={() => setPreferredVendor(null)} hitSlop={8} accessibilityLabel="Stop rebooking">
+              <Ionicons name="close" size={18} color={colors.muted} />
+            </Pressable>
+          </View>
+        ) : null}
+
         {items.length === 0 ? (
           <View style={styles.emptyBox}>
             <Text style={styles.empty}>Your cart is empty</Text>
@@ -128,41 +165,60 @@ export function CartSheet({
           </View>
         ) : (
           <>
+            {/* Select all + trash */}
+            <View style={styles.toolbar}>
+              <Pressable style={styles.selectAll} onPress={toggleAll}>
+                <Check on={allPicked} />
+                <Text style={styles.selectAllText}>
+                  Select all{picked.length > 0 ? ` (${picked.length})` : ""}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={trash}
+                disabled={picked.length === 0}
+                style={[styles.trashBtn, picked.length === 0 && { opacity: 0.35 }]}
+                accessibilityLabel="Delete selected items">
+                <Ionicons name="trash-outline" size={20} color="#dc2626" />
+              </Pressable>
+            </View>
+
             {/* Only this part scrolls */}
             <ScrollView
               style={{ flex: 1 }}
               contentContainerStyle={{ gap: 12, paddingBottom: 16 }}
               showsVerticalScrollIndicator={false}>
-              {items.map((item) => (
-                <View key={item.unitId} style={styles.itemCard}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.itemName}>{item.name}</Text>
-                    <Text style={styles.itemUnit}>
-                      1 {item.unitLabel}
-                      {item.unitDetail ? ` · ${item.unitDetail}` : ""}
-                    </Text>
-                    <Text style={styles.itemPrice}>{formatNaira(item.price)} each</Text>
-                  </View>
-
-                  <View style={styles.qtyControls}>
-                    <Pressable
-                      style={styles.qtyButton}
-                      onPress={() => updateQuantity(item.unitId, item.quantity - 0.5)}>
-                      <Text style={styles.qtyButtonText}>−</Text>
+              {items.map((item) => {
+                const on = picked.includes(item.unitId);
+                return (
+                  <View key={item.unitId} style={[styles.itemCard, on && { borderColor: colors.purple }]}>
+                    <Pressable style={styles.itemLeft} onPress={() => toggle(item.unitId)}>
+                      <Check on={on} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.itemName}>{item.name}</Text>
+                        <Text style={styles.itemUnit}>
+                          1 {item.unitLabel}
+                          {item.unitDetail ? ` · ${item.unitDetail}` : ""}
+                        </Text>
+                        <Text style={styles.itemPrice}>{formatNaira(item.price)} each</Text>
+                      </View>
                     </Pressable>
-                    <Text style={styles.qtyValue}>{formatQty(item.quantity)}</Text>
-                    <Pressable
-                      style={styles.qtyButton}
-                      onPress={() => updateQuantity(item.unitId, item.quantity + 0.5)}>
-                      <Text style={styles.qtyButtonText}>+</Text>
-                    </Pressable>
-                  </View>
 
-                  <Pressable onPress={() => removeItem(item.unitId)}>
-                    <Text style={styles.removeText}>Remove</Text>
-                  </Pressable>
-                </View>
-              ))}
+                    <View style={styles.qtyControls}>
+                      <Pressable
+                        style={styles.qtyButton}
+                        onPress={() => updateQuantity(item.unitId, item.quantity - 0.5)}>
+                        <Text style={styles.qtyButtonText}>−</Text>
+                      </Pressable>
+                      <Text style={styles.qtyValue}>{formatQty(item.quantity)}</Text>
+                      <Pressable
+                        style={styles.qtyButton}
+                        onPress={() => updateQuantity(item.unitId, item.quantity + 0.5)}>
+                        <Text style={styles.qtyButtonText}>+</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
             </ScrollView>
 
             {/* Always visible at the bottom */}
@@ -197,7 +253,7 @@ const styles = StyleSheet.create({
   },
   handleWrap: { alignItems: "center", paddingTop: 10, paddingBottom: 14 },
   handle: { width: 52, height: 5, borderRadius: 3, backgroundColor: "#D3CDE0" },
-  headRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 14 },
+  headRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
   title: { fontSize: 22, fontWeight: "800", color: colors.ink },
   sub: { fontSize: 13, color: colors.muted, marginTop: 2 },
   closeBtn: {
@@ -209,6 +265,41 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
 
+  vendorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.lavender,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    height: 40,
+    marginBottom: 12,
+  },
+  vendorText: { flex: 1, fontSize: 14, color: colors.ink },
+
+  toolbar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+  selectAll: { flexDirection: "row", alignItems: "center", gap: 10 },
+  selectAllText: { fontSize: 15, fontWeight: "700", color: colors.ink },
+  trashBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "#FEE2E2",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  check: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: "#C9C3D8",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  checkOn: { backgroundColor: colors.purple, borderColor: colors.purple },
+
   emptyBox: { flex: 1, alignItems: "center", justifyContent: "center", gap: 14 },
   empty: { color: colors.muted, fontSize: 16 },
   browseBtn: { backgroundColor: colors.purple, paddingHorizontal: 24, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center" },
@@ -217,12 +308,13 @@ const styles = StyleSheet.create({
   itemCard: {
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.line,
     borderRadius: 16,
     padding: 14,
     gap: 10,
   },
+  itemLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
   itemName: { fontSize: 16, fontWeight: "800", color: colors.ink },
   itemUnit: { fontSize: 13, color: colors.purple, marginTop: 2, fontWeight: "700" },
   itemPrice: { fontSize: 13, color: colors.muted, marginTop: 4 },
@@ -230,7 +322,6 @@ const styles = StyleSheet.create({
   qtyButton: { width: 30, height: 30, borderRadius: 8, backgroundColor: colors.lavender, alignItems: "center", justifyContent: "center" },
   qtyButtonText: { fontSize: 17, fontWeight: "800", color: colors.purpleDark },
   qtyValue: { fontSize: 15, fontWeight: "800", minWidth: 24, textAlign: "center", color: colors.ink },
-  removeText: { color: "#dc2626", fontSize: 12, fontWeight: "600" },
 
   footer: { borderTopWidth: 1, borderColor: colors.line, paddingTop: 12 },
   totalRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },

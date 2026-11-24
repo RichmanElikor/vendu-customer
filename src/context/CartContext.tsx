@@ -13,20 +13,27 @@ export type CartItem = {
   quantity: number; // goes up in halves: 0.5, 1, 1.5 ...
 };
 
+// Set when the customer taps Rebook on a past order.
+export type PreferredVendor = { id: string; name: string };
+
 type CartContextType = {
   items: CartItem[];
   addItem: (item: Omit<CartItem, "quantity">, quantity?: number) => void;
   updateQuantity: (unitId: string, quantity: number) => void;
   removeItem: (unitId: string) => void;
+  removeItems: (unitIds: string[]) => void;
   clearCart: () => void;
   total: number;
   count: number; // number of different PRODUCTS (not units)
+  preferredVendor: PreferredVendor | null;
+  setPreferredVendor: (v: PreferredVendor | null) => void;
 };
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
+  const [preferredVendor, setPreferredVendor] = useState<PreferredVendor | null>(null);
 
   function addItem(item: Omit<CartItem, "quantity">, quantity = 1) {
     setItems((prev) => {
@@ -54,6 +61,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setItems((prev) => prev.filter((i) => i.unitId !== unitId));
   }
 
+  function removeItems(unitIds: string[]) {
+    setItems((prev) => prev.filter((i) => !unitIds.includes(i.unitId)));
+  }
+
   function clearCart() {
     setItems([]);
   }
@@ -64,7 +75,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   return (
     <CartContext.Provider
-      value={{ items, addItem, updateQuantity, removeItem, clearCart, total, count }}>
+      value={{
+        items,
+        addItem,
+        updateQuantity,
+        removeItem,
+        removeItems,
+        clearCart,
+        total,
+        count,
+        preferredVendor,
+        setPreferredVendor,
+      }}>
       {children}
     </CartContext.Provider>
   );
