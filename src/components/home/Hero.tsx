@@ -1,8 +1,6 @@
 import { useMemo } from "react";
 import {
   Animated,
-  ImageBackground,
-  ImageSourcePropType,
   Platform,
   Pressable,
   StyleSheet,
@@ -12,13 +10,12 @@ import {
 } from "react-native";
 import MapView, { Circle, Marker, Polyline } from "./NativeMap";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../constants/vendu";
 
-// To show the market photo: save it as assets/images/market-hero.jpg,
-// then swap these two lines.
-// const HERO_IMAGE: ImageSourcePropType | null = null;
-const HERO_IMAGE: ImageSourcePropType | null = require("../../assets/images/market-hero.jpg");
+// The market photo behind the header (assets/images/market-hero.jpg).
+const HERO_IMAGE: number | null = require("../../assets/images/market-hero.jpg");
 
 const TOP_ROW = 48;
 const TAG_H = 84;
@@ -117,11 +114,11 @@ export default function Hero({
   return (
     <View style={[styles.hero, { paddingTop: padTop }]}>
       {HERO_IMAGE ? (
-      <>
-        <ImageBackground source={HERO_IMAGE} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(42,15,79,0.68)" }]} />
-      </>
-    ) : null}
+        <>
+          <Image source={HERO_IMAGE} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" priority="high" />
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(42,15,79,0.68)" }]} />
+        </>
+      ) : null}
 
       <View style={styles.topRow}>
         <Pressable style={styles.address} onPress={onAddressPress} accessibilityLabel="Change delivery address">

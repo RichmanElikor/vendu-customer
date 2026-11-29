@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -9,6 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { Image } from "expo-image";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -101,7 +101,7 @@ function statusLine(o: Order) {
 
 function Thumb({ order }: { order: Order }) {
   const img = order.items.find((i) => i.imageUrl)?.imageUrl;
-  if (img) return <Image source={{ uri: img }} style={styles.thumb} />;
+  if (img) return <Image source={{ uri: img }} style={styles.thumb} contentFit="cover" cachePolicy="memory-disk" transition={120} />;
   return (
     <View style={[styles.thumb, styles.thumbFallback]}>
       <Ionicons name="bag-handle-outline" size={26} color={colors.purple} />
@@ -170,7 +170,8 @@ function FeaturedCard({
         <Image
           source={require("../assets/images/market-hero.jpg")}
           style={styles.banner}
-          resizeMode="cover"
+          contentFit="cover"
+          cachePolicy="memory-disk"
         />
         <View style={styles.featuredBody}>
           <Thumb order={order} />
@@ -355,7 +356,13 @@ export default function OrdersScreen() {
       )
     );
     setSheetOpen(false);
-    router.replace(goCheckout ? "/checkout" : "/order?cart=1");
+    if (goCheckout) {
+      // Order page underneath, so swiping back from checkout lands on it.
+      router.replace("/order");
+      router.push("/checkout");
+    } else {
+      router.replace({ pathname: "/order", params: { cart: String(Date.now()) } });
+    }
   }
 
   const visible = orders.filter((o) =>
@@ -545,7 +552,7 @@ const styles = StyleSheet.create({
   price: { fontSize: 16, fontWeight: "600", color: "#4B4B57", marginTop: 1 },
 
   // filter menu
-  menuBackdrop: { ...StyleSheet.absoluteFillObject, zIndex: 40 },
+  menuBackdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 40 },
   menu: {
     position: "absolute",
     right: 16,

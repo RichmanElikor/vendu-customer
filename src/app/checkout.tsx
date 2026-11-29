@@ -1,42 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Image,
-  ImageBackground,
-  LayoutChangeEvent,
-  Linking,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { Redirect, useRouter } from "expo-router";
+import { ActivityIndicator, Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Href, Redirect, useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCart } from "../context/CartContext";
 import { useAuth } from "../context/AuthContext";
 import { useLocation } from "../context/LocationContext";
 import { colors, formatNaira } from "../constants/vendu";
+import { ApiError } from "../api/client";
+import { CustomerQuote } from "../api/payments";
+import { Market, fetchMarkets, nextVendor, startCheckout } from "../api/checkoutQuote";
 import {
-  Market,
-  NoVendorError,
-  VendorQuote,
-  fetchMarkets,
-  fetchVendorQuote,
-} from "../api/checkoutQuote";
+  addressKeyOf,
+  cartKeyOf,
+  peekCheckout,
+  rememberQuote,
+  restoreCheckout,
+  saveCheckout,
+} from "../api/quoteCache";
+import { Box, Dashes, GAP, Notch, TicketBackground } from "../components/ticket/TicketParts";
 import { PriceCompareSheet } from "../components/checkout/PriceCompareSheet";
 import { VendorMessageSheet } from "../components/checkout/VendorMessageSheet";
 import { MarketPickerSheet } from "../components/checkout/MarketPickerSheet";
 
-const BG = require("../assets/images/market-hero.jpg");
-const OVERLAY = "rgba(28, 10, 44, 0.55)"; // darkens the market photo behind the card
-const NOTCH = 16; // radius of the ticket cut-outs on the card edges
 const CARD_PAD_TOP = 22;
-const GAP = 18; // space above and below each dashed line
-
-type Layout = { x: number; y: number; width: number; height: number };
 
 // ---------- Small pieces ----------
 
@@ -63,47 +50,6 @@ function SearchingBar({ style, segment = 0.35 }: { style?: object; segment?: num
   );
 }
 
-// A round cut-out on the card's edge. It shows the same photo as the screen
-// behind it, lined up exactly, so it looks like a real hole in the ticket.
-function Notch({
-  side,
-  centerY,
-  card,
-  screen,
-}: {
-  side: "left" | "right";
-  centerY: number;
-  card: Layout;
-  screen: { width: number; height: number };
-}) {
-  const left = side === "left" ? -NOTCH : card.width - NOTCH;
-  const top = centerY - NOTCH;
-  return (
-    <View pointerEvents="none" style={[styles.notch, { left, top }]}>
-      <Image
-        source={BG}
-        resizeMode="cover"
-        style={{ position: "absolute", left: -(card.x + left), top: -(card.y + top), width: screen.width, height: screen.height }}
-      />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: OVERLAY }]} />
-    </View>
-  );
-}
-
-// Dashed line across the card. Drawn as small bars because dashed borders on a
-// single side don't render reliably on Android and iOS.
-function Dashes() {
-  const [width, setWidth] = useState(0);
-  const count = Math.floor(width / 9);
-  return (
-    <View style={styles.divider} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
-      {Array.from({ length: count }, (_, i) => (
-        <View key={i} style={styles.dash} />
-      ))}
-    </View>
-  );
-}
-
 function RoundIcon({ name, onPress, label }: { name: any; onPress: () => void; label: string }) {
   return (
     <Pressable style={styles.roundIcon} onPress={onPress} accessibilityLabel={label} hitSlop={6}>
@@ -121,12 +67,20 @@ export default function CheckoutScreen() {
   const { deliveryAddress } = useLocation();
   const { items, total: estimateTotal, count } = useCart();
 
-  const [quote, setQuote] = useState<VendorQuote | null>(null);
-  const [searching, setSearching] = useState(true);
+  const lat = deliveryAddress?.latitude;
+  const lng = deliveryAddress?.longitude;
+  const address = deliveryAddress?.address;
+  const cartKey = cartKeyOf(items);
+  const addressKey = addressKeyOf(address, lat, lng);
+
+  // Coming back to checkout with the same cart, address and user? Show what we had.
+  const [restored] = useState(() => restoreCheckout(cartKey, addressKey, user?.id));
+
+  const [quote, setQuote] = useState<CustomerQuote | null>(restored?.quote ?? null);
+  const [searching, setSearching] = useState(!restored);
   const [error, setError] = useState<string | null>(null);
-  const [market, setMarket] = useState<{ id: string; name: string } | null>(null); // set when picked by the customer
-  const [skipped, setSkipped] = useState<string[]>([]); // vendors passed over with Reload
-  const [note, setNote] = useState("");
+  const [market, setMarket] = useState<{ id: string; name: string } | null>(restored?.market ?? null); // set when picked by the customer
+  const [note, setNote] = useState(restored?.note ?? "");
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [messageOpen, setMessageOpen] = useState(false);
@@ -145,7 +99,7 @@ export default function CheckoutScreen() {
   // Layout numbers for the ticket cut-outs
   const [screen, setScreen] = useState({ width: 0, height: 0 });
   const [area, setArea] = useState({ x: 0, y: 0 }); // where the card's container starts on screen
-  const [cardBox, setCardBox] = useState<Layout | null>(null);
+  const [cardBox, setCardBox] = useState<Box | null>(null);
   const card = cardBox ? { ...cardBox, x: area.x + cardBox.x, y: area.y + cardBox.y } : null;
   // Heights of the top and middle sections. The cut-outs sit on the dashed lines
   // between them, so they move whenever a section grows (e.g. a note is added).
@@ -156,66 +110,126 @@ export default function CheckoutScreen() {
       ? [CARD_PAD_TOP + topH + GAP, CARD_PAD_TOP + topH + GAP * 2 + 1 + midH + GAP]
       : [];
 
-  const lat = deliveryAddress?.latitude;
-  const lng = deliveryAddress?.longitude;
-
   // Only the latest search may update the screen (Reload can be tapped quickly).
   const searchId = useRef(0);
 
-  const search = useCallback(
-    async (opts: { marketId: string | null; skip: string[]; fallback?: VendorQuote | null }) => {
+  // Asks the backend for a vendor and their real prices.
+  // fallback: the quote we already have, kept if the backend finds nobody new.
+  const runSearch = useCallback(
+    async (request: () => Promise<CustomerQuote>, fallback: CustomerQuote | null = null) => {
       const id = ++searchId.current;
       setSearching(true);
       setError(null);
       setQuote(null);
       try {
-        const result = await fetchVendorQuote({
-          items: items.map((i) => ({ unitId: i.unitId, quantity: i.quantity, estimate: i.price })),
-          latitude: lat,
-          longitude: lng,
-          marketId: opts.marketId,
-          excludeVendorIds: opts.skip,
-        });
+        const result = await request();
         if (id !== searchId.current) return;
         setQuote(result);
-        setSkipped(opts.skip);
-      } catch (err: any) {
+      } catch (err) {
         if (id !== searchId.current) return;
-        if (err instanceof NoVendorError && opts.fallback) {
-          // Reload found nobody new: keep the vendor we already had.
-          setQuote(opts.fallback);
-          flash(`${err.message}. Keeping ${opts.fallback.vendor.name}.`);
+        const e = err as ApiError;
+        if (e.data?.quote) {
+          // NO_OTHER_VENDOR or QUOTE_LIMIT: the backend sends back the vendor we already had.
+          setQuote(e.data.quote);
+          flash(e.message);
+        } else if (fallback) {
+          setQuote(fallback);
+          flash(e.message || "Couldn't find another vendor right now");
+        } else if (e.status === 401) {
+          setError("Please sign in again to see the vendor's price");
         } else {
-          setError(err?.message || "We couldn't find a vendor right now");
+          setError(e.message || "We couldn't find a vendor right now");
         }
       } finally {
         if (id === searchId.current) setSearching(false);
       }
     },
-    // items are read at search time; a cart change while here isn't possible
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lat, lng]
+    []
   );
 
-  // First search, and again whenever the delivery address changes.
+  // A new checkout: in the nearest market, or the one the customer picked.
+  const startNew = useCallback(
+    (marketId: string | null) => {
+      if (!user) {
+        setSearching(false);
+        setError("Sign in to see the vendor's price");
+        return;
+      }
+      if (!address) {
+        setSearching(false);
+        setError("Set a delivery address first");
+        return;
+      }
+      runSearch(() =>
+        startCheckout({
+          items: items.map((i) => ({ unitId: i.unitId, quantity: i.quantity })),
+          deliveryAddress: address,
+          deliveryLatitude: lat ?? null,
+          deliveryLongitude: lng ?? null,
+          preferredMarketId: marketId,
+        })
+      );
+    },
+    // items are read when the search starts; the cart can't change while on this screen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, address, lat, lng, runSearch]
+  );
+
+  // First search, and again whenever the delivery address or the signed-in user changes.
+  // Skipped on the first run when we came back to a checkout we already had.
+  const skipFirstSearch = useRef(!!restored);
   useEffect(() => {
     if (items.length === 0) return;
+    if (skipFirstSearch.current) {
+      skipFirstSearch.current = false;
+      return;
+    }
     setMarket(null);
-    search({ marketId: null, skip: [] });
-  }, [search]);
+    startNew(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startNew]);
+
+  // Remember this checkout, so leaving and coming back keeps the same vendor.
+  useEffect(() => {
+    if (!quote || !user) return;
+    saveCheckout({ quote, note, market, cartKey, addressKey, userId: user.id });
+  }, [quote, note, market, cartKey, addressKey, user]);
+
+  // Back from the payment screen: pick up a newer price it received,
+  // or search again if payment said this checkout timed out.
+  useFocusEffect(
+    useCallback(() => {
+      if (!quote || searching) return;
+      const mem = peekCheckout();
+      if (!mem) {
+        startNew(market?.id ?? null);
+      } else if (mem.quote.sessionId === quote.sessionId && mem.quote.quoteId !== quote.quoteId) {
+        setQuote(mem.quote);
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [quote, searching])
+  );
 
   if (items.length === 0) return <Redirect href="/order" />;
 
   const marketName = quote?.market.name ?? market?.name ?? null;
-  const grandTotal = quote ? quote.vendorTotal + quote.riderFee : null;
 
+  // Back to the order page (the page checkout was opened from).
+  function close() {
+    if (router.canGoBack()) router.back();
+    else router.replace("/order");
+  }
+  const vendorReady = !!quote && !searching;
+
+  // The reload button: the backend picks the next vendor and remembers who was skipped.
   function reload() {
     if (searching) return;
     if (!quote) {
-      search({ marketId: market?.id ?? null, skip: skipped });
+      startNew(market?.id ?? null);
       return;
     }
-    search({ marketId: quote.market.id, skip: [...skipped, quote.vendor.id], fallback: quote });
+    const current = quote;
+    runSearch(() => nextVendor(current.sessionId), current);
   }
 
   async function openMarketPicker() {
@@ -229,12 +243,12 @@ export default function CheckoutScreen() {
     setMarketOpen(false);
     if (m.id === quote?.market.id) return;
     setMarket({ id: m.id, name: m.name });
-    search({ marketId: m.id, skip: [] });
+    startNew(m.id);
   }
 
   function callVendor() {
     if (!quote?.vendor.phone) {
-      flash("Calling vendors will work once vendors are onboarded");
+      flash("This vendor can't take calls right now");
       return;
     }
     Linking.openURL(`tel:${quote.vendor.phone}`);
@@ -246,29 +260,22 @@ export default function CheckoutScreen() {
     flash(`Message saved for ${quote?.vendor.name ?? "the vendor"}`);
   }
 
+  // Hand the quote to the payment screen so it opens instantly.
   function goToPayment() {
     if (!quote) return;
-    // Paying needs a verified customer: phone sign-in first, then back here.
-    if (!user) {
-      router.push("/login");
-      return;
-    }
-    flash("Payment is the next screen we build");
+    rememberQuote(quote);
+    // "as Href": the route list Expo generates can be out of date and not know /payment yet.
+    const href = { pathname: "/payment", params: { quoteId: quote.quoteId, note } } as unknown as Href;
+    router.push(href);
   }
 
-  const vendorReady = !!quote && !searching;
+  const needsSignIn = !user;
 
   return (
-    <ImageBackground
-      source={BG}
-      resizeMode="cover"
-      style={styles.screen}
-      onLayout={(e) => setScreen({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}>
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: OVERLAY }]} />
-
+    <TicketBackground onLayout={(e) => setScreen({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}>
       {/* Top bar: close · market → delivery address · edit address */}
       <View style={[styles.topBar, { marginTop: insets.top + 10 }]}>
-        <Pressable onPress={() => router.back()} accessibilityLabel="Close checkout" hitSlop={8} style={styles.topIcon}>
+        <Pressable onPress={close} accessibilityLabel="Close checkout" hitSlop={8} style={styles.topIcon}>
           <Ionicons name="close" size={26} color={colors.ink} />
         </Pressable>
 
@@ -299,28 +306,33 @@ export default function CheckoutScreen() {
         onLayout={(e) => setArea({ x: e.nativeEvent.layout.x, y: e.nativeEvent.layout.y })}>
         <View style={styles.card} onLayout={(e) => setCardBox(e.nativeEvent.layout)}>
           <View onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-            <View style={styles.bagWrap}>
+            {/* Bag: opens the cart with Vendu's estimate slashed beside the vendor's price */}
+            <Pressable
+              style={styles.bagWrap}
+              onPress={() => setCompareOpen(true)}
+              hitSlop={8}
+              accessibilityLabel="See your cart with the vendor's prices">
               <View style={styles.bag}>
                 <Ionicons name="bag-check" size={36} color={colors.purple} />
               </View>
               <View style={styles.badge}>
                 <Text style={styles.badgeText}>{count}</Text>
               </View>
-            </View>
+            </Pressable>
 
-            <Text style={styles.caption}>Total with Vendor's Price</Text>
+            <Text style={styles.caption}>Vendor's Price</Text>
 
-            {grandTotal != null && !searching ? (
+            {vendorReady ? (
               <Text style={styles.total} numberOfLines={1} adjustsFontSizeToFit>
-                {formatNaira(grandTotal)}
+                {formatNaira(quote!.subtotal)}
               </Text>
             ) : (
               <View style={styles.totalLoading}>
-                <SearchingBar style={{ width: 190 }} />
+                {searching ? <SearchingBar style={{ width: 190 }} /> : <Text style={styles.estimate}>—</Text>}
               </View>
             )}
 
-            <Text style={styles.estimate}>Vendu estimate {formatNaira(estimateTotal)}</Text>
+            <Text style={styles.estimate}>Vendu estimate {formatNaira(quote?.estimateTotal ?? estimateTotal)}</Text>
           </View>
 
           <Dashes />
@@ -328,36 +340,27 @@ export default function CheckoutScreen() {
           <View onLayout={(e) => setMidH(e.nativeEvent.layout.height)}>
             <Text style={styles.details}>Details</Text>
 
+            {/* Market — edit icon at the end of the line */}
             <Text style={styles.label}>Market</Text>
-            <View style={styles.rowStart}>
+            <View style={styles.rowBetween}>
               <Text style={styles.value} numberOfLines={1}>
-                {marketName ?? "Finding the nearest market…"}
+                {marketName ?? (searching ? "Finding the nearest market…" : "—")}
               </Text>
               <RoundIcon name="pencil" onPress={openMarketPicker} label="Choose another market" />
             </View>
 
-            <Text style={styles.label}>Delivery fee</Text>
-            <View style={styles.rowBetween}>
-              <Text style={styles.value}>Rider fee</Text>
-              <Text style={styles.value}>{quote ? formatNaira(quote.riderFee) : "—"}</Text>
-            </View>
-
-            <View style={styles.rowBetween}>
-              <Text style={styles.label}>Vendor</Text>
-              {vendorReady ? <Text style={styles.label}>Vendor price</Text> : null}
-            </View>
-
+            {/* Vendor — call and message icons at the end of the line */}
+            <Text style={styles.label}>Vendor</Text>
             {vendorReady ? (
               <>
                 <View style={styles.rowBetween}>
-                  <View style={[styles.rowStart, { flex: 1 }]}>
-                    <Text style={styles.value} numberOfLines={1}>
-                      {quote!.vendor.name}
-                    </Text>
+                  <Text style={styles.value} numberOfLines={1}>
+                    {quote!.vendor.name}
+                  </Text>
+                  <View style={styles.rowStart}>
                     <RoundIcon name="call-outline" onPress={callVendor} label={`Call ${quote!.vendor.name}`} />
                     <RoundIcon name="chatbubble-ellipses-outline" onPress={() => setMessageOpen(true)} label={`Message ${quote!.vendor.name}`} />
                   </View>
-                  <Text style={styles.value}>{formatNaira(quote!.vendorTotal)}</Text>
                 </View>
                 {note ? (
                   <Pressable style={styles.note} onPress={() => setMessageOpen(true)}>
@@ -373,9 +376,19 @@ export default function CheckoutScreen() {
                 <Text style={[styles.value, styles.errorText]} numberOfLines={2}>
                   {error}
                 </Text>
-                <Pressable onPress={reload} hitSlop={8}>
-                  <Text style={styles.retry}>Try again</Text>
-                </Pressable>
+                {needsSignIn ? (
+                  <Pressable onPress={() => router.push("/login")} hitSlop={8}>
+                    <Text style={styles.retry}>Sign in</Text>
+                  </Pressable>
+                ) : !address ? (
+                  <Pressable onPress={() => router.push("/address")} hitSlop={8}>
+                    <Text style={styles.retry}>Set address</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable onPress={reload} hitSlop={8}>
+                    <Text style={styles.retry}>Try again</Text>
+                  </Pressable>
+                )}
               </View>
             ) : (
               <>
@@ -391,6 +404,13 @@ export default function CheckoutScreen() {
                 <SearchingBar style={{ marginTop: 10 }} segment={0.4} />
               </>
             )}
+
+            {/* Rider fee — paid to the rider on delivery */}
+            <Text style={styles.label}>Delivery fee</Text>
+            <View style={styles.rowBetween}>
+              <Text style={styles.value}>Rider fee</Text>
+              <Text style={styles.value}>{quote ? formatNaira(quote.riderFee) : "—"}</Text>
+            </View>
           </View>
 
           <Dashes />
@@ -442,13 +462,11 @@ export default function CheckoutScreen() {
         currentId={quote?.market.id ?? market?.id ?? null}
         onPick={pickMarket}
       />
-    </ImageBackground>
+    </TicketBackground>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.heroBg },
-
   topBar: {
     marginHorizontal: 16,
     height: 64,
@@ -508,16 +526,6 @@ const styles = StyleSheet.create({
   totalLoading: { height: 54, alignItems: "center", justifyContent: "center" },
   estimate: { textAlign: "center", fontSize: 14, color: colors.muted, marginTop: 4 },
 
-  divider: {
-    marginVertical: GAP,
-    marginHorizontal: -8,
-    height: 1,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    overflow: "hidden",
-  },
-  dash: { width: 5, height: 1, backgroundColor: "#D9D0E6" },
-
   details: { fontSize: 20, fontWeight: "800", color: colors.ink, marginBottom: 10 },
   label: { fontSize: 13, color: colors.muted, marginTop: 14, marginBottom: 6 },
   value: { fontSize: 16, fontWeight: "700", color: colors.ink, flexShrink: 1 },
@@ -545,8 +553,6 @@ const styles = StyleSheet.create({
 
   track: { height: 4, borderRadius: 2, backgroundColor: colors.line, overflow: "hidden" },
   trackFill: { height: 4, borderRadius: 2, backgroundColor: colors.purple },
-
-  notch: { position: "absolute", width: NOTCH * 2, height: NOTCH * 2, borderRadius: NOTCH, overflow: "hidden" },
 
   actions: { flexDirection: "row", alignItems: "center", gap: 12 },
   payBtn: { flex: 1, height: 60, borderRadius: 30, backgroundColor: colors.purple, alignItems: "center", justifyContent: "center" },

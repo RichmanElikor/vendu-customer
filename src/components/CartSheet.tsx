@@ -30,10 +30,14 @@ export function CartSheet({
   visible,
   onClose,
   onCheckout,
+  topPassThrough = 0,
 }: {
   visible: boolean;
   onClose: () => void;
   onCheckout: () => void;
+  // Height at the top of the screen whose taps reach the page behind
+  // (the order page's search bar and categories). The page closes the cart itself.
+  topPassThrough?: number;
 }) {
   const { items, updateQuantity, removeItems, total, count, preferredVendor, setPreferredVendor } = useCart();
   const insets = useSafeAreaInsets();
@@ -110,9 +114,11 @@ export function CartSheet({
   if (!mounted) return null;
 
   return (
-    <View style={styles.overlay}>
-      {/* Dimmed Order page behind: tap to close and keep shopping */}
-      <Animated.View style={[StyleSheet.absoluteFill, styles.dim, { opacity: dim }]}>
+    <View style={styles.overlay} pointerEvents="box-none">
+      {/* Dimmed Order page behind: tap to close and keep shopping.
+          The top strip lets taps through to the search bar and categories. */}
+      <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.dim, { opacity: dim }]}>
+        <View pointerEvents="none" style={{ height: topPassThrough }} />
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close cart" />
       </Animated.View>
 
@@ -239,7 +245,7 @@ export function CartSheet({
 }
 
 const styles = StyleSheet.create({
-  overlay: { ...StyleSheet.absoluteFillObject, zIndex: 100, elevation: 100 },
+  overlay: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, elevation: 100 },
   dim: { backgroundColor: "rgba(0,0,0,0.42)" },
   sheet: {
     position: "absolute",

@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Animated, Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Animated, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import { useLocation } from "../context/LocationContext";
+import { useCart } from "../context/CartContext";
 import { apiRequest } from "../api/client";
-import { colors, formatNaira } from "../constants/vendu";
+import { colors, formatNaira, formatQty } from "../constants/vendu";
+import { Product, Unit, loadCatalog, peekCatalog } from "../api/catalog";
+import { ProductItem } from "../components/products/ProductItem";
 import Hero, { useHeroMetrics } from "../components/home/Hero";
 import FloatingNav from "../components/FloatingNav";
 
-type FeedItem = { productId: string; name: string; description: string | null; imageUrl: string | null; price: number };
 type Market = { id: string; name: string; latitude: number; longitude: number; distanceKm: number | null };
 type OrderItem = {
   id: string;
@@ -67,23 +71,9 @@ const HOW_IT_WORKS = [
   { n: 3, title: "A rider brings it", sub: "Follow your order to your door." },
 ];
 
-function buildFeed(products: any[]): FeedItem[] {
-  return products
-    .filter((p) => p.units && p.units.length > 0)
-    .map((p) => {
-      const u = p.units[0]; // the first unit is the one shown in lists
-      return {
-        productId: p.id,
-        name: p.name,
-        description: `1 ${u.label.toLowerCase()}${u.detail ? " · " + u.detail : ""}`,
-        imageUrl: p.imageUrl ?? null,
-        price: u.price,
-      };
-    });
-}
-
 function Thumb({ name, imageUrl }: { name: string; imageUrl?: string | null }) {
-  if (imageUrl) return <Image source={{ uri: imageUrl }} style={styles.thumb} />;
+  if (imageUrl)
+    return <Image source={{ uri: imageUrl }} style={[styles.thumb, styles.thumbFallback]} contentFit="cover" cachePolicy="memory-disk" transition={120} />;
   return (
     <View style={[styles.thumb, styles.thumbFallback]}>
       <Text style={styles.thumbInitial}>{name.charAt(0).toUpperCase()}</Text>
@@ -174,12 +164,18 @@ export default function HomeScreen() {
   const { deliveryAddress, isLoading: locationLoading } = useLocation();
   const router = useRouter();
   const { heroMax } = useHeroMetrics();
+  const insets = useSafeAreaInsets();
+  const { addItem } = useCart();
 
   const scrollY = useRef(new Animated.Value(0)).current;
   const scrollRef = useRef<any>(null);
 
-  const [feed, setFeed] = useState<FeedItem[]>([]);
-  const [feedState, setFeedState] = useState<"loading" | "ready" | "error">("loading");
+  // Products come from the shared catalog, so they show instantly when we've loaded them before.
+  const [feed, setFeed] = useState<Product[]>(() => peekCatalog() ?? []);
+  const [feedState, setFeedState] = useState<"loading" | "ready" | "error">(() => (peekCatalog() ? "ready" : "loading"));
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [activeOrder, setActiveOrder] = useState<ActiveOrder | null>(null);
@@ -191,18 +187,16 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!hasAddress) return;
     let cancelled = false;
-    setFeedState("loading");
-    (async () => {
-      try {
-        const products = await apiRequest("/browse");
-        if (!cancelled) {
-          setFeed(buildFeed(products));
-          setFeedState("ready");
-        }
-      } catch {
-        if (!cancelled) setFeedState("error");
-      }
-    })();
+    if (!peekCatalog()) setFeedState("loading");
+    loadCatalog()
+      .then((products) => {
+        if (cancelled) return;
+        setFeed(products);
+        setFeedState("ready");
+      })
+      .catch(() => {
+        if (!cancelled && !peekCatalog()) setFeedState("error");
+      });
     return () => {
       cancelled = true;
     };
@@ -252,6 +246,22 @@ export default function HomeScreen() {
     }, [user])
   );
 
+  const toggle = useCallback((id: string) => setOpenId((cur) => (cur === id ? null : id)), []);
+
+  const handleAdd = useCallback(
+    (product: Product, unit: Unit, qty: number) => {
+      addItem(
+        { unitId: unit.id, productId: product.id, name: product.name, unitLabel: unit.label, unitDetail: unit.detail ?? undefined, price: unit.price },
+        qty
+      );
+      setOpenId(null);
+      setNotice(`Added ${formatQty(qty)} × ${unit.label} of ${product.name}`);
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+      noticeTimer.current = setTimeout(() => setNotice(""), 2500);
+    },
+    [addItem]
+  );
+
   if (locationLoading) return null;
   if (!deliveryAddress) return <Redirect href="/address" />;
 
@@ -271,7 +281,7 @@ export default function HomeScreen() {
       router.push("/login");
       return;
     }
-    Alert.alert(user.name || "Account", user.phone || user.email, [
+    Alert.alert(user.name || "Account", user.email, [
       { text: "Log out", style: "destructive", onPress: logout },
       { text: "Cancel", style: "cancel" },
     ]);
@@ -316,17 +326,11 @@ export default function HomeScreen() {
         ) : feed.length === 0 ? (
           <Text style={styles.note}>No items are available yet. Check back soon.</Text>
         ) : (
-          feed.slice(0, 6).map((item, i, arr) => (
-            <ItemRow
-              key={item.productId}
-              name={item.name}
-              sub={`${item.description ? item.description + " · " : ""}Fresh today`}
-              price={item.price}
-              imageUrl={item.imageUrl}
-              last={i === arr.length - 1}
-              onPress={() => router.push("/order")}
-            />
-          ))
+          <View style={{ gap: 10 }}>
+            {feed.slice(0, 6).map((p) => (
+              <ProductItem key={p.id} product={p} open={openId === p.id} onToggle={toggle} onAdd={handleAdd} />
+            ))}
+          </View>
         )}
 
         <SectionHeader title="Budget suggestions" subtitle="Cook well, spend less" action="See all" onAction={() => router.push("/order")} />
@@ -383,6 +387,12 @@ export default function HomeScreen() {
         onExpandPress={scrollToTop}
       />
 
+      {notice ? (
+        <View style={[styles.notice, { bottom: Math.max(insets.bottom, 12) + 90 }]} pointerEvents="none">
+          <Text style={styles.noticeText}>{notice}</Text>
+        </View>
+      ) : null}
+
       <FloatingNav onHomePress={scrollToTop} />
     </View>
   );
@@ -395,6 +405,16 @@ const styles = StyleSheet.create({
   sectionSub: { fontSize: 13, color: colors.muted, marginTop: 2 },
   sectionAction: { fontSize: 14, fontWeight: "700", color: colors.purple, marginTop: 4 },
   note: { fontSize: 14, color: colors.muted, paddingVertical: 10 },
+  notice: {
+    position: "absolute",
+    alignSelf: "center",
+    backgroundColor: colors.ink,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 18,
+    zIndex: 120,
+  },
+  noticeText: { color: colors.white, fontSize: 14, fontWeight: "600" },
 
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10 },
   rowDivider: { borderBottomWidth: 1, borderBottomColor: colors.line },
