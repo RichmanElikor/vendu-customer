@@ -9,63 +9,30 @@ import {
   Alert,
 } from "react-native";
 import { useRouter } from "expo-router";
-import * as Location from "expo-location";
 import { useLocation } from "../context/LocationContext";
 
 export default function AddressScreen() {
-  const { setDeliveryAddress } = useLocation();
+  const { setDeliveryAddress, locateMe, deliveryAddress } = useLocation();
   const router = useRouter();
 
   const [mode, setMode] = useState<"choice" | "manual">("choice");
-  const [input, setInput] = useState("");
+  // Start with the current typed address so it can be edited.
+  const [input, setInput] = useState(deliveryAddress && !deliveryAddress.isLiveLocation ? deliveryAddress.address : "");
   const [isFetchingGPS, setIsFetchingGPS] = useState(false);
 
   async function handleUseCurrentLocation() {
     setIsFetchingGPS(true);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
+      // Asks for permission, reads the GPS and keeps following the phone from now on.
+      const ok = await locateMe(true);
+      if (!ok) {
         Alert.alert(
-          "Location permission needed",
-          "Enable location access in Settings, or enter an address manually."
+          "Couldn't get your location",
+          "Allow location access for Vendu in Settings and turn on location services, or enter an address manually."
         );
         return;
       }
-
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Highest,
-      });
-
-      const [place] = await Location.reverseGeocodeAsync({
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      });
-
-      // Build the most specific address we can from whatever fields are populated
-      const parts = [
-        place?.name,        // landmark/building/POI if available
-        place?.street,       // street name if available
-        place?.district,     // neighborhood
-        place?.subregion,    // LGA-level, only as a fallback
-        place?.city,
-      ].filter(Boolean);
-
-      // De-duplicate in case name === street or similar
-      const uniqueParts = Array.from(new Set(parts));
-      const readableAddress = uniqueParts.length > 0
-        ? uniqueParts.slice(0, 3).join(", ") // keep it to ~3 parts so it's not overly long
-        : "Current location";
-
-      await setDeliveryAddress({
-        address: readableAddress,
-        isLiveLocation: true,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      });
-
       leave();
-    } catch (e) {
-      Alert.alert("Couldn't get your location", "Please try again or enter an address manually.");
     } finally {
       setIsFetchingGPS(false);
     }
@@ -94,6 +61,17 @@ export default function AddressScreen() {
       <Text style={styles.subtitle}>
         We'll find fresh items from the local market nearest to you.
       </Text>
+
+      {deliveryAddress ? (
+        <View style={styles.currentBox}>
+          <Text style={styles.currentLabel}>
+            {deliveryAddress.isLiveLocation ? "Now delivering to your current location" : "Now delivering to"}
+          </Text>
+          <Text style={styles.currentText} numberOfLines={2}>
+            {deliveryAddress.address}
+          </Text>
+        </View>
+      ) : null}
 
       {mode === "choice" && (
         <>
@@ -167,5 +145,8 @@ const styles = StyleSheet.create({
     borderColor: "#e2672a",
   },
   secondaryButtonText: { color: "#e2672a", fontWeight: "700" },
+  currentBox: { backgroundColor: "#F5F1FB", borderRadius: 10, padding: 12, marginBottom: 16 },
+  currentLabel: { fontSize: 12, color: "#666", marginBottom: 2 },
+  currentText: { fontSize: 15, fontWeight: "700", color: "#1A1033" },
   backLink: { textAlign: "center", marginTop: 8, color: "#888" },
 });

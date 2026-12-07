@@ -377,15 +377,22 @@ export default function CheckoutScreen() {
           onPress={() => setCompareOpen(true)}
           accessibilityLabel="See your cart with the vendor's prices">
           <Text style={styles.marketText} numberOfLines={1}>
-            {marketName ? marketName.toUpperCase() : "FINDING MARKET…"}
+            {marketName ? marketName.toUpperCase() : searching ? "FINDING MARKET…" : "MARKET"}
           </Text>
         </Pressable>
 
         <Ionicons name="arrow-forward" size={20} color={colors.ink} />
 
-        <Text style={styles.addressText} numberOfLines={1}>
-          {deliveryAddress?.address ?? "Set an address"}
-        </Text>
+        {/* Where the order is delivered. Follows the phone when "current location" was chosen. */}
+        <Pressable
+          style={styles.addressLink}
+          onPress={() => router.push("/address")}
+          accessibilityLabel="Change delivery address">
+          {deliveryAddress?.isLiveLocation ? <Ionicons name="navigate" size={14} color={colors.purple} /> : null}
+          <Text style={styles.addressText} numberOfLines={1}>
+            {deliveryAddress?.address ?? "Set an address"}
+          </Text>
+        </Pressable>
 
         <Pressable onPress={() => router.push("/address")} accessibilityLabel="Change delivery address" hitSlop={8} style={styles.topIcon}>
           <Ionicons name="pencil" size={22} color={colors.ink} />
@@ -487,7 +494,7 @@ export default function CheckoutScreen() {
               </>
             ) : error && !searching ? (
               <View style={styles.rowBetween}>
-                <Text style={[styles.value, styles.errorText]} numberOfLines={2}>
+                <Text style={[styles.value, styles.errorText]} numberOfLines={3}>
                   {error}
                 </Text>
                 {needsSignIn ? (
@@ -602,7 +609,8 @@ const styles = StyleSheet.create({
   topIcon: { padding: 4 },
   marketLink: { flexShrink: 1, maxWidth: "34%" },
   marketText: { fontSize: 15, fontWeight: "800", color: colors.purple },
-  addressText: { flex: 1, fontSize: 15, fontWeight: "700", color: colors.ink },
+  addressLink: { flex: 1, flexDirection: "row", alignItems: "center", gap: 4 },
+  addressText: { flexShrink: 1, fontSize: 15, fontWeight: "700", color: colors.ink },
 
   center: { flex: 1, justifyContent: "center", paddingHorizontal: 24, paddingBottom: 24 },
   card: {
