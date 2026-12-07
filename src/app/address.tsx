@@ -63,7 +63,7 @@ export default function AddressScreen() {
         longitude: position.coords.longitude,
       });
 
-      router.replace("/");
+      leave();
     } catch (e) {
       Alert.alert("Couldn't get your location", "Please try again or enter an address manually.");
     } finally {
@@ -77,7 +77,14 @@ export default function AddressScreen() {
       address: input.trim(),
       isLiveLocation: false,
     });
-    router.replace("/");
+    leave();
+  }
+
+  // Back to the page that opened this one (home or checkout). On first launch there
+  // is nothing behind, so open home. Never opens a second home on top of the first.
+  function leave() {
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
   }
 
   return (

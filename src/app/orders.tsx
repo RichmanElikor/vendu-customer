@@ -17,6 +17,7 @@ import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { BottomSheet } from "../components/BottomSheet";
 import { colors, formatNaira, formatQty } from "../constants/vendu";
+import { goHome } from "../navigation/flow";
 
 type Status =
   | "PLACED"
@@ -487,7 +488,7 @@ export default function OrdersScreen() {
 
       {/* Bottom bar: home · Order now · orders (current page) */}
       <View pointerEvents="box-none" style={[styles.bar, { bottom: Math.max(insets.bottom, 12) + 4 }]}>
-        <Pressable style={styles.side} onPress={() => router.replace("/")} accessibilityLabel="Home">
+        <Pressable style={styles.side} onPress={() => goHome(router)} accessibilityLabel="Home">
           <Ionicons name="home-outline" size={28} color={colors.purple} />
         </Pressable>
         <Pressable style={styles.orderPill} onPress={() => router.replace("/order")}>

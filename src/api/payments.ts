@@ -14,6 +14,17 @@ export type QuoteLine = {
   lineTotal: number;
 };
 
+// A cart item this vendor doesn't have. It is left out of the price and the order.
+export type MissingItem = {
+  unitId: string;
+  name: string;
+  imageUrl: string | null;
+  unitLabel: string;
+  unitDetail: string | null;
+  quantity: number;
+  estimatePrice: number | null;
+};
+
 export type CustomerQuote = {
   sessionId: string;
   quoteId: string;
@@ -29,6 +40,8 @@ export type CustomerQuote = {
   total: number;
   priceFlagged: boolean;
   quotesRemaining: number;
+  missing?: MissingItem[]; // empty when the vendor has the whole cart
+  coverage?: number; // share of the cart this vendor has (1 = everything; at least 0.7)
   status?: string;
   orderId?: string | null;
 };

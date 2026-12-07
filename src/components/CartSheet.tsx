@@ -31,10 +31,16 @@ export function CartSheet({
   onClose,
   onCheckout,
   topPassThrough = 0,
+  actionLabel = "Checkout",
+  actionAlign = "full",
 }: {
   visible: boolean;
   onClose: () => void;
   onCheckout: () => void;
+  // "Checkout" from the order page; "Proceed" when editing the cart from checkout.
+  actionLabel?: string;
+  // "full": wide button. "right": compact button at the right end.
+  actionAlign?: "full" | "right";
   // Height at the top of the screen whose taps reach the page behind
   // (the order page's search bar and categories). The page closes the cart itself.
   topPassThrough?: number;
@@ -233,8 +239,9 @@ export function CartSheet({
                 <Text style={styles.totalLabel}>Total</Text>
                 <Text style={styles.totalValue}>{formatNaira(total)}</Text>
               </View>
-              <Pressable style={styles.checkoutBtn} onPress={onCheckout}>
-                <Text style={styles.checkoutText}>Checkout</Text>
+              <Pressable style={[styles.checkoutBtn, actionAlign === "right" && styles.checkoutBtnRight]} onPress={onCheckout}>
+                <Text style={styles.checkoutText}>{actionLabel}</Text>
+                {actionAlign === "right" ? <Ionicons name="arrow-forward" size={18} color={colors.white} /> : null}
               </Pressable>
             </View>
           </>
@@ -339,6 +346,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.purple,
     alignItems: "center",
     justifyContent: "center",
+  },
+  checkoutBtnRight: {
+    alignSelf: "flex-end",
+    flexDirection: "row",
+    gap: 8,
+    paddingHorizontal: 32,
+    minWidth: 170,
   },
   checkoutText: { color: colors.white, fontWeight: "800", fontSize: 16 },
 });

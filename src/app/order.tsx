@@ -1,24 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCart } from "../context/CartContext";
+import { useAuth } from "../context/AuthContext";
 import { CartSheet } from "../components/CartSheet";
 import { CartPill } from "../components/CartPill";
 import { ProductItem } from "../components/products/ProductItem";
 import { Product, Unit, loadCatalog, peekCatalog } from "../api/catalog";
+import { goHome, markReturnToCompare } from "../navigation/flow";
 import { colors, formatQty } from "../constants/vendu";
 
 const HERO = require("../assets/images/market-hero.jpg");
 
 const pretty = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 
+// The order (browse) page.
+//   /order            normal: home · cart · orders at the bottom, cart button "Checkout"
+//   /order?cart=...   opens with the cart sheet up
+//   /order?mode=edit  opened from checkout to change the cart: only the cart button
+//                     (at the right), and the cart's button is "Proceed", which goes
+//                     back to checkout and its price comparison
 export default function OrderScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { addItem } = useCart();
+  const { user } = useAuth();
+
+  const { cart, mode } = useLocalSearchParams<{ cart?: string; mode?: string }>();
+  const editing = mode === "edit";
 
   // Show what we already have straight away, then refresh.
   const [products, setProducts] = useState<Product[]>(() => peekCatalog() ?? []);
@@ -32,11 +44,10 @@ export default function OrderScreen() {
   const [headerH, setHeaderH] = useState(0);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // /order?cart=... opens the cart (from the home page's cart button, or /cart).
-  const { cart } = useLocalSearchParams<{ cart?: string }>();
+  // Open the cart when asked (home page cart button, /cart, or editing from checkout).
   useEffect(() => {
-    if (cart) setCartOpen(true);
-  }, [cart]);
+    if (cart || editing) setCartOpen(true);
+  }, [cart, editing]);
 
   useEffect(() => {
     let alive = true;
@@ -69,7 +80,11 @@ export default function OrderScreen() {
     noticeTimer.current = setTimeout(() => setNotice(""), 2500);
   }
 
-  const toggle = useCallback((id: string) => setOpenId((cur) => (cur === id ? null : id)), []);
+  // Tapping a product also puts the keyboard away.
+  const toggle = useCallback((id: string) => {
+    Keyboard.dismiss();
+    setOpenId((cur) => (cur === id ? null : id));
+  }, []);
 
   const handleAdd = useCallback(
     (product: Product, unit: Unit, qty: number) => {
@@ -94,8 +109,27 @@ export default function OrderScreen() {
   // Tapping the search bar or a category while the cart is up drops the cart
   // so the customer is back on the order page.
   function pickCategory(c: string) {
+    Keyboard.dismiss();
     setCat(c);
     setCartOpen(false);
+  }
+
+  // The cart sheet's button.
+  function onCartAction() {
+    setCartOpen(false);
+    if (editing) {
+      // Back to checkout, which re-prices the new cart with the same vendor
+      // and reopens the price comparison.
+      markReturnToCompare();
+      router.back();
+      return;
+    }
+    if (!user) {
+      // Sign up first, then straight on to checkout.
+      router.push({ pathname: "/login", params: { next: "checkout" } });
+      return;
+    }
+    router.push("/checkout");
   }
 
   return (
@@ -106,7 +140,7 @@ export default function OrderScreen() {
         onLayout={(e) => setHeaderH(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
         <Image source={HERO} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" />
         <View style={styles.headerShade} pointerEvents="none" />
-        <Text style={styles.headerTitle}>Market Items</Text>
+        <Text style={styles.headerTitle}>{editing ? "Edit your cart" : "Market Items"}</Text>
 
         <View style={styles.searchRow}>
           <View style={styles.searchBar}>
@@ -117,12 +151,20 @@ export default function OrderScreen() {
               onFocus={() => setCartOpen(false)}
               placeholder="Search rice, tomatoes, fish…"
               placeholderTextColor={colors.muted}
+              returnKeyType="search"
+              onSubmitEditing={() => Keyboard.dismiss()}
               style={styles.searchInput}
             />
+            {query ? (
+              <Pressable onPress={() => setQuery("")} hitSlop={8} accessibilityLabel="Clear search">
+                <Ionicons name="close-circle" size={18} color={colors.muted} />
+              </Pressable>
+            ) : null}
           </View>
           <Pressable
             style={styles.noteBtn}
             onPress={() => {
+              Keyboard.dismiss();
               setCartOpen(false);
               flash("Write-your-list is coming soon");
             }}
@@ -145,11 +187,13 @@ export default function OrderScreen() {
         </ScrollView>
       </View>
 
-      {/* Product list */}
+      {/* Product list. Scrolling, or tapping an empty spot ("handled"), puts the keyboard away. */}
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ padding: 16, paddingBottom: 130, gap: 12 }}
-        keyboardShouldPersistTaps="handled">
+        contentContainerStyle={{ padding: 16, paddingBottom: 130, gap: 12, flexGrow: 1 }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScrollBeginDrag={() => Keyboard.dismiss()}>
         {state === "loading" ? (
           <ActivityIndicator color={colors.purple} style={{ marginTop: 40 }} />
         ) : state === "error" ? (
@@ -175,27 +219,32 @@ export default function OrderScreen() {
         </View>
       ) : null}
 
-      {/* Bottom bar: home · cart · orders */}
-      <View pointerEvents="box-none" style={[styles.bar, { bottom: Math.max(insets.bottom, 12) + 4 }]}>
-        <Pressable style={styles.side} onPress={() => router.replace("/")} accessibilityLabel="Home">
-          <Ionicons name="home-outline" size={28} color={colors.purple} />
-        </Pressable>
+      {/* Bottom bar. Normal: home · cart · orders. Editing from checkout: only the cart, at the right. */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.bar, editing && styles.barRight, { bottom: Math.max(insets.bottom, 12) + 4 }]}>
+        {!editing ? (
+          <Pressable style={styles.side} onPress={() => goHome(router)} accessibilityLabel="Home">
+            <Ionicons name="home-outline" size={28} color={colors.purple} />
+          </Pressable>
+        ) : null}
 
         <CartPill onPress={() => setCartOpen(true)} />
 
-        <Pressable style={styles.side} onPress={() => router.push("/orders")} accessibilityLabel="My orders">
-          <Ionicons name="clipboard-outline" size={28} color={colors.purple} />
-        </Pressable>
+        {!editing ? (
+          <Pressable style={styles.side} onPress={() => router.push("/orders")} accessibilityLabel="My orders">
+            <Ionicons name="clipboard-outline" size={28} color={colors.purple} />
+          </Pressable>
+        ) : null}
       </View>
 
       <CartSheet
         visible={cartOpen}
         onClose={() => setCartOpen(false)}
         topPassThrough={headerH}
-        onCheckout={() => {
-          setCartOpen(false);
-          router.push("/checkout");
-        }}
+        actionLabel={editing ? "Proceed" : "Checkout"}
+        actionAlign={editing ? "right" : "full"}
+        onCheckout={onCartAction}
       />
     </View>
   );
@@ -259,6 +308,7 @@ const styles = StyleSheet.create({
 
   // bottom bar
   bar: { position: "absolute", left: 0, right: 0, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 14, zIndex: 30 },
+  barRight: { justifyContent: "flex-end", paddingRight: 20 },
   side: {
     width: 58,
     height: 58,

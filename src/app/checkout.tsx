@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { Href, Redirect, useFocusEffect, useRouter } from "expo-router";
+import { ActivityIndicator, Animated, BackHandler, Easing, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Href, useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCart } from "../context/CartContext";
@@ -9,17 +9,19 @@ import { useLocation } from "../context/LocationContext";
 import { colors, formatNaira } from "../constants/vendu";
 import { ApiError } from "../api/client";
 import { CustomerQuote } from "../api/payments";
-import { Market, fetchMarkets, nextVendor, startCheckout } from "../api/checkoutQuote";
+import { Market, declineQuote, fetchMarkets, nextVendor, startCheckout, updateCart } from "../api/checkoutQuote";
 import {
   addressKeyOf,
   cartKeyOf,
+  forgetCheckout,
   peekCheckout,
   rememberQuote,
   restoreCheckout,
   saveCheckout,
 } from "../api/quoteCache";
+import { takeReturnToCompare } from "../navigation/flow";
 import { Box, Dashes, GAP, Notch, TicketBackground } from "../components/ticket/TicketParts";
-import { PriceCompareSheet } from "../components/checkout/PriceCompareSheet";
+import { NOT_AVAILABLE_MESSAGE, PriceCompareSheet } from "../components/checkout/PriceCompareSheet";
 import { VendorMessageSheet } from "../components/checkout/VendorMessageSheet";
 import { MarketPickerSheet } from "../components/checkout/MarketPickerSheet";
 
@@ -59,25 +61,33 @@ function RoundIcon({ name, onPress, label }: { name: any; onPress: () => void; l
 }
 
 // ---------- Screen ----------
+//
+// Leaving checkout: only the X button (cancels the checkout). No swipe back, and the
+// Android back button is ignored. To change the cart: bag icon → Edit → order page
+// → Proceed, which comes back here and re-prices the new cart with the same vendor.
 
 export default function CheckoutScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const { deliveryAddress } = useLocation();
-  const { items, total: estimateTotal, count } = useCart();
+  const { items, total: cartEstimate, count } = useCart();
 
   const lat = deliveryAddress?.latitude;
   const lng = deliveryAddress?.longitude;
   const address = deliveryAddress?.address;
   const cartKey = cartKeyOf(items);
   const addressKey = addressKeyOf(address, lat, lng);
+  const lines = () => items.map((i) => ({ unitId: i.unitId, quantity: i.quantity }));
 
   // Coming back to checkout with the same cart, address and user? Show what we had.
   const [restored] = useState(() => restoreCheckout(cartKey, addressKey, user?.id));
 
   const [quote, setQuote] = useState<CustomerQuote | null>(restored?.quote ?? null);
-  const [searching, setSearching] = useState(!restored);
+  const [searching, setSearching] = useState(!restored); // looking for a vendor
+  const [repricing, setRepricing] = useState(false); // same vendor, reading prices for the edited cart
+  // The vendor doesn't have enough of the edited cart (VENDOR_MISSING_ITEMS).
+  const [unavailable, setUnavailable] = useState<{ vendorName: string; missingUnitIds: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [market, setMarket] = useState<{ id: string; name: string } | null>(restored?.market ?? null); // set when picked by the customer
   const [note, setNote] = useState(restored?.note ?? "");
@@ -110,27 +120,39 @@ export default function CheckoutScreen() {
       ? [CARD_PAD_TOP + topH + GAP, CARD_PAD_TOP + topH + GAP * 2 + 1 + midH + GAP]
       : [];
 
-  // Only the latest search may update the screen (Reload can be tapped quickly).
+  // Only the latest request may update the screen (Reload can be tapped quickly).
   const searchId = useRef(0);
+  // The checkout on the server, and which version of the cart the prices on screen are for.
+  const sessionRef = useRef<string | null>(restored?.quote.sessionId ?? null);
+  const pricedCartKey = useRef<string | null>(restored ? cartKey : null);
+
+  function showQuote(q: CustomerQuote, forCartKey: string) {
+    setQuote(q);
+    setUnavailable(null);
+    sessionRef.current = q.sessionId;
+    pricedCartKey.current = forCartKey;
+  }
 
   // Asks the backend for a vendor and their real prices.
   // fallback: the quote we already have, kept if the backend finds nobody new.
   const runSearch = useCallback(
-    async (request: () => Promise<CustomerQuote>, fallback: CustomerQuote | null = null) => {
+    async (request: () => Promise<CustomerQuote>, forCartKey: string, fallback: CustomerQuote | null = null) => {
       const id = ++searchId.current;
       setSearching(true);
+      setRepricing(false);
       setError(null);
+      setUnavailable(null);
       setQuote(null);
       try {
         const result = await request();
         if (id !== searchId.current) return;
-        setQuote(result);
+        showQuote(result, forCartKey);
       } catch (err) {
         if (id !== searchId.current) return;
         const e = err as ApiError;
         if (e.data?.quote) {
           // NO_OTHER_VENDOR or QUOTE_LIMIT: the backend sends back the vendor we already had.
-          setQuote(e.data.quote);
+          showQuote(e.data.quote, forCartKey);
           flash(e.message);
         } else if (fallback) {
           setQuote(fallback);
@@ -144,10 +166,12 @@ export default function CheckoutScreen() {
         if (id === searchId.current) setSearching(false);
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
   // A new checkout: in the nearest market, or the one the customer picked.
+  // The server reads the cart sent with the request, so it always prices the latest cart.
   const startNew = useCallback(
     (marketId: string | null) => {
       if (!user) {
@@ -160,24 +184,62 @@ export default function CheckoutScreen() {
         setError("Set a delivery address first");
         return;
       }
-      runSearch(() =>
-        startCheckout({
-          items: items.map((i) => ({ unitId: i.unitId, quantity: i.quantity })),
-          deliveryAddress: address,
-          deliveryLatitude: lat ?? null,
-          deliveryLongitude: lng ?? null,
-          preferredMarketId: marketId,
-        })
+      runSearch(
+        () =>
+          startCheckout({
+            items: lines(),
+            deliveryAddress: address,
+            deliveryLatitude: lat ?? null,
+            deliveryLongitude: lng ?? null,
+            preferredMarketId: marketId,
+          }),
+        cartKey
       );
     },
-    // items are read when the search starts; the cart can't change while on this screen
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [user, address, lat, lng, runSearch]
+    [user, address, lat, lng, runSearch, cartKey]
   );
+
+  // The cart was edited: the same vendor's prices for the new cart, from the database.
+  async function reprice() {
+    const session = sessionRef.current;
+    if (!session) {
+      startNew(market?.id ?? null);
+      return;
+    }
+    const forKey = cartKey;
+    const id = ++searchId.current;
+    setRepricing(true);
+    setUnavailable(null);
+    setError(null);
+    try {
+      const result = await updateCart(session, lines());
+      if (id !== searchId.current) return;
+      showQuote(result, forKey);
+    } catch (err) {
+      if (id !== searchId.current) return;
+      const e = err as ApiError;
+      if (e.code === "VENDOR_MISSING_ITEMS") {
+        setUnavailable({
+          vendorName: e.data?.vendor?.name ?? quote?.vendor.name ?? "This vendor",
+          missingUnitIds: e.data?.missingUnitIds ?? [],
+        });
+        pricedCartKey.current = forKey;
+      } else if (e.code === "SESSION_EXPIRED" || e.code === "SESSION_CLOSED" || e.code === "SESSION_NOT_FOUND") {
+        startNew(market?.id ?? null); // the checkout timed out on the server: start a fresh one
+      } else {
+        setError(e.message || "Couldn't update the prices");
+        flash(e.message || "Couldn't update the prices");
+      }
+    } finally {
+      if (id === searchId.current) setRepricing(false);
+    }
+  }
 
   // First search, and again whenever the delivery address or the signed-in user changes.
   // Skipped on the first run when we came back to a checkout we already had.
   const skipFirstSearch = useRef(!!restored);
+  const searchKey = `${user?.id ?? ""}|${addressKey}`;
   useEffect(() => {
     if (items.length === 0) return;
     if (skipFirstSearch.current) {
@@ -187,49 +249,80 @@ export default function CheckoutScreen() {
     setMarket(null);
     startNew(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startNew]);
+  }, [searchKey]);
 
-  // Remember this checkout, so leaving and coming back keeps the same vendor.
+  // Remember this checkout (vendor, prices, note) while the customer is in it.
   useEffect(() => {
-    if (!quote || !user) return;
-    saveCheckout({ quote, note, market, cartKey, addressKey, userId: user.id });
-  }, [quote, note, market, cartKey, addressKey, user]);
+    if (!quote || !user || unavailable) return;
+    saveCheckout({ quote, note, market, cartKey: pricedCartKey.current ?? cartKey, addressKey, userId: user.id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quote, note, market, addressKey, user, unavailable]);
 
-  // Back from the payment screen: pick up a newer price it received,
-  // or search again if payment said this checkout timed out.
-  useFocusEffect(
-    useCallback(() => {
-      if (!quote || searching) return;
-      const mem = peekCheckout();
-      if (!mem) {
-        startNew(market?.id ?? null);
-      } else if (mem.quote.sessionId === quote.sessionId && mem.quote.quoteId !== quote.quoteId) {
-        setQuote(mem.quote);
-      }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [quote, searching])
-  );
-
-  if (items.length === 0) return <Redirect href="/order" />;
-
-  const marketName = quote?.market.name ?? market?.name ?? null;
-
-  // Back to the order page (the page checkout was opened from).
-  function close() {
+  // X button: cancel the checkout and go back to the order page.
+  function cancel() {
+    searchId.current++; // ignore any answer still on its way
+    if (quote) declineQuote(quote.quoteId).catch(() => {});
+    forgetCheckout();
     if (router.canGoBack()) router.back();
     else router.replace("/order");
   }
-  const vendorReady = !!quote && !searching;
 
-  // The reload button: the backend picks the next vendor and remembers who was skipped.
+  // Every time checkout comes into view (e.g. back from editing the cart or from payment).
+  useFocusEffect(
+    useCallback(() => {
+      if (items.length === 0) {
+        cancel(); // the cart was emptied while editing
+        return;
+      }
+      if (takeReturnToCompare()) setCompareOpen(true); // "Proceed" from the edit page
+      if (searching || repricing) return;
+      if ((quote || unavailable) && pricedCartKey.current !== cartKey) {
+        reprice(); // the cart changed: re-read it on the server
+        return;
+      }
+      if (quote && !unavailable) {
+        const mem = peekCheckout();
+        if (!mem) startNew(market?.id ?? null); // payment said this checkout timed out
+        else if (mem.quote.sessionId === quote.sessionId && mem.quote.quoteId !== quote.quoteId) setQuote(mem.quote); // newer price from payment
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [quote, unavailable, searching, repricing, cartKey, items.length])
+  );
+
+  // No going back except the X button: the Android back button does nothing here
+  // (open sheets still close with it, they listen first).
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => true);
+      return () => sub.remove();
+    }, [])
+  );
+
+  if (items.length === 0) return null;
+
+  const marketName = quote?.market.name ?? market?.name ?? null;
+  const busy = searching || repricing;
+  const vendorName = quote?.vendor.name ?? unavailable?.vendorName ?? null;
+  const canPay = !!quote && !busy && !unavailable;
+  const missingCount = !busy && !unavailable ? quote?.missing?.length ?? 0 : 0;
+  const missingUnitIds = unavailable ? unavailable.missingUnitIds : quote?.missing?.map((m) => m.unitId) ?? [];
+
+  // The reload button: the next vendor, for the current cart.
   function reload() {
-    if (searching) return;
-    if (!quote) {
+    if (busy) return;
+    if (!sessionRef.current) {
       startNew(market?.id ?? null);
       return;
     }
-    const current = quote;
-    runSearch(() => nextVendor(current.sessionId), current);
+    const session = sessionRef.current;
+    const current = unavailable ? null : quote; // nothing to fall back to if the vendor can't supply the cart
+    runSearch(() => nextVendor(session, lines()), cartKey, current);
+  }
+
+  // Bag icon → Edit: the order page with the cart up, to add or change items.
+  function editCart() {
+    setCompareOpen(false);
+    router.push({ pathname: "/order", params: { mode: "edit" } });
   }
 
   async function openMarketPicker() {
@@ -257,12 +350,12 @@ export default function CheckoutScreen() {
   function sendNote(text: string) {
     setNote(text);
     setMessageOpen(false);
-    flash(`Message saved for ${quote?.vendor.name ?? "the vendor"}`);
+    flash(`Message saved for ${vendorName ?? "the vendor"}`);
   }
 
   // Hand the quote to the payment screen so it opens instantly.
   function goToPayment() {
-    if (!quote) return;
+    if (!quote || !canPay) return;
     rememberQuote(quote);
     // "as Href": the route list Expo generates can be out of date and not know /payment yet.
     const href = { pathname: "/payment", params: { quoteId: quote.quoteId, note } } as unknown as Href;
@@ -273,9 +366,9 @@ export default function CheckoutScreen() {
 
   return (
     <TicketBackground onLayout={(e) => setScreen({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}>
-      {/* Top bar: close · market → delivery address · edit address */}
+      {/* Top bar: cancel · market → delivery address · edit address */}
       <View style={[styles.topBar, { marginTop: insets.top + 10 }]}>
-        <Pressable onPress={close} accessibilityLabel="Close checkout" hitSlop={8} style={styles.topIcon}>
+        <Pressable onPress={cancel} accessibilityLabel="Cancel checkout" hitSlop={8} style={styles.topIcon}>
           <Ionicons name="close" size={26} color={colors.ink} />
         </Pressable>
 
@@ -306,7 +399,7 @@ export default function CheckoutScreen() {
         onLayout={(e) => setArea({ x: e.nativeEvent.layout.x, y: e.nativeEvent.layout.y })}>
         <View style={styles.card} onLayout={(e) => setCardBox(e.nativeEvent.layout)}>
           <View onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-            {/* Bag: opens the cart with Vendu's estimate slashed beside the vendor's price */}
+            {/* Bag: the cart with Vendu's estimate slashed beside the vendor's price, and Edit */}
             <Pressable
               style={styles.bagWrap}
               onPress={() => setCompareOpen(true)}
@@ -322,17 +415,23 @@ export default function CheckoutScreen() {
 
             <Text style={styles.caption}>Vendor's Price</Text>
 
-            {vendorReady ? (
+            {busy ? (
+              <View style={styles.totalLoading}>
+                <SearchingBar style={{ width: 190 }} />
+              </View>
+            ) : quote && !unavailable ? (
               <Text style={styles.total} numberOfLines={1} adjustsFontSizeToFit>
-                {formatNaira(quote!.subtotal)}
+                {formatNaira(quote.subtotal)}
               </Text>
             ) : (
               <View style={styles.totalLoading}>
-                {searching ? <SearchingBar style={{ width: 190 }} /> : <Text style={styles.estimate}>—</Text>}
+                <Text style={styles.totalDash}>—</Text>
               </View>
             )}
 
-            <Text style={styles.estimate}>Vendu estimate {formatNaira(quote?.estimateTotal ?? estimateTotal)}</Text>
+            <Text style={styles.estimate}>
+              Vendu estimate {formatNaira(quote && !busy && !unavailable ? quote.estimateTotal : cartEstimate)}
+            </Text>
           </View>
 
           <Dashes />
@@ -351,17 +450,32 @@ export default function CheckoutScreen() {
 
             {/* Vendor — call and message icons at the end of the line */}
             <Text style={styles.label}>Vendor</Text>
-            {vendorReady ? (
+            {vendorName && !searching ? (
               <>
                 <View style={styles.rowBetween}>
                   <Text style={styles.value} numberOfLines={1}>
-                    {quote!.vendor.name}
+                    {vendorName}
                   </Text>
                   <View style={styles.rowStart}>
-                    <RoundIcon name="call-outline" onPress={callVendor} label={`Call ${quote!.vendor.name}`} />
-                    <RoundIcon name="chatbubble-ellipses-outline" onPress={() => setMessageOpen(true)} label={`Message ${quote!.vendor.name}`} />
+                    <RoundIcon name="call-outline" onPress={callVendor} label={`Call ${vendorName}`} />
+                    <RoundIcon name="chatbubble-ellipses-outline" onPress={() => setMessageOpen(true)} label={`Message ${vendorName}`} />
                   </View>
                 </View>
+
+                {unavailable ? (
+                  <Pressable style={styles.warn} onPress={() => setCompareOpen(true)}>
+                    <Ionicons name="alert-circle" size={16} color="#B42318" />
+                    <Text style={styles.warnText}>{NOT_AVAILABLE_MESSAGE}</Text>
+                  </Pressable>
+                ) : missingCount > 0 ? (
+                  <Pressable style={styles.warn} onPress={() => setCompareOpen(true)}>
+                    <Ionicons name="alert-circle" size={16} color="#B42318" />
+                    <Text style={styles.warnText}>
+                      {missingCount} {missingCount === 1 ? "item isn't" : "items aren't"} available from this vendor. Tap to see.
+                    </Text>
+                  </Pressable>
+                ) : null}
+
                 {note ? (
                   <Pressable style={styles.note} onPress={() => setMessageOpen(true)}>
                     <Ionicons name="chatbubble-outline" size={14} color={colors.purpleDark} />
@@ -371,7 +485,7 @@ export default function CheckoutScreen() {
                   </Pressable>
                 ) : null}
               </>
-            ) : error ? (
+            ) : error && !searching ? (
               <View style={styles.rowBetween}>
                 <Text style={[styles.value, styles.errorText]} numberOfLines={2}>
                   {error}
@@ -409,22 +523,19 @@ export default function CheckoutScreen() {
             <Text style={styles.label}>Delivery fee</Text>
             <View style={styles.rowBetween}>
               <Text style={styles.value}>Rider fee</Text>
-              <Text style={styles.value}>{quote ? formatNaira(quote.riderFee) : "—"}</Text>
+              <Text style={styles.value}>{quote && !unavailable ? formatNaira(quote.riderFee) : "—"}</Text>
             </View>
           </View>
 
           <Dashes />
 
           <View style={styles.actions}>
-            <Pressable
-              style={[styles.payBtn, !vendorReady && styles.payBtnOff]}
-              disabled={!vendorReady}
-              onPress={goToPayment}>
+            <Pressable style={[styles.payBtn, !canPay && styles.payBtnOff]} disabled={!canPay} onPress={goToPayment}>
               <Text style={styles.payText}>Payment</Text>
             </Pressable>
             <Pressable
-              style={[styles.reloadBtn, searching && { opacity: 0.5 }]}
-              disabled={searching}
+              style={[styles.reloadBtn, busy && { opacity: 0.5 }]}
+              disabled={busy}
               onPress={reload}
               accessibilityLabel="Find another vendor">
               <Ionicons name="reload" size={26} color={colors.ink} />
@@ -446,11 +557,22 @@ export default function CheckoutScreen() {
         </View>
       ) : null}
 
-      <PriceCompareSheet visible={compareOpen} onClose={() => setCompareOpen(false)} items={items} quote={quote} />
+      <PriceCompareSheet
+        visible={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        items={items}
+        quote={unavailable ? null : quote}
+        loading={busy}
+        missingUnitIds={missingUnitIds}
+        vendorName={vendorName}
+        onEdit={editCart}
+        onReload={reload}
+        reloadDisabled={busy}
+      />
       <VendorMessageSheet
         visible={messageOpen}
         onClose={() => setMessageOpen(false)}
-        vendorName={quote?.vendor.name ?? "vendor"}
+        vendorName={vendorName ?? "vendor"}
         initialText={note}
         onSend={sendNote}
       />
@@ -524,6 +646,7 @@ const styles = StyleSheet.create({
   caption: { textAlign: "center", fontSize: 16, fontWeight: "600", color: colors.ink },
   total: { textAlign: "center", fontSize: 40, fontWeight: "800", color: colors.ink, letterSpacing: 0.5, marginTop: 6 },
   totalLoading: { height: 54, alignItems: "center", justifyContent: "center" },
+  totalDash: { fontSize: 32, fontWeight: "800", color: colors.muted },
   estimate: { textAlign: "center", fontSize: 14, color: colors.muted, marginTop: 4 },
 
   details: { fontSize: 20, fontWeight: "800", color: colors.ink, marginBottom: 10 },
@@ -550,6 +673,18 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
   },
   noteText: { fontSize: 13, color: colors.purpleDark, flexShrink: 1 },
+
+  warn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
+    backgroundColor: "#FEECEB",
+  },
+  warnText: { fontSize: 13, fontWeight: "600", color: "#B42318", flexShrink: 1 },
 
   track: { height: 4, borderRadius: 2, backgroundColor: colors.line, overflow: "hidden" },
   trackFill: { height: 4, borderRadius: 2, backgroundColor: colors.purple },

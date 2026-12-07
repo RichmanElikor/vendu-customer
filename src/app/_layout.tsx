@@ -21,7 +21,12 @@ export default function RootLayout() {
       <LocationProvider>
         <CartProvider>
           <AnimatedSplashOverlay />
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#FFFFFF" } }} />
+          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#FFFFFF" } }}>
+            {/* Home: nothing to swipe back to. */}
+            <Stack.Screen name="index" options={{ gestureEnabled: false }} />
+            {/* Checkout: no swipe back. The X button cancels the checkout, the bag icon edits the cart. */}
+            <Stack.Screen name="checkout" options={{ gestureEnabled: false, fullScreenGestureEnabled: false }} />
+          </Stack>
         </CartProvider>
       </LocationProvider>
     </AuthProvider>

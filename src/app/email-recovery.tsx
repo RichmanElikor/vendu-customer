@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "../context/AuthContext";
 
 export default function EmailRecoveryScreen() {
   const { requestEmailCode } = useAuth();
   const router = useRouter();
+  const { next } = useLocalSearchParams<{ next?: string }>();
 
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
@@ -22,7 +23,7 @@ export default function EmailRecoveryScreen() {
     setLoading(true);
     try {
       await requestEmailCode(email.trim());
-      router.push({ pathname: "/email-otp", params: { email: email.trim() } });
+      router.push({ pathname: "/email-otp", params: { email: email.trim(), ...(next ? { next } : {}) } });
     } catch (err: any) {
       // Backend returns 404 if no account exists with this email —
       // surfaced here as-is since it's genuinely useful for the user to know.

@@ -2,11 +2,12 @@ import { useState, useEffect } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { useAuth } from "../context/AuthContext";
+import { finishSignIn } from "../navigation/flow";
 
 const RESEND_COOLDOWN_SECONDS = 60;
 
 export default function EmailOtpScreen() {
-  const { email } = useLocalSearchParams<{ email: string }>();
+  const { email, next } = useLocalSearchParams<{ email: string; next?: string }>();
   const { verifyEmailCode, requestEmailCode } = useAuth();
   const router = useRouter();
 
@@ -31,7 +32,8 @@ export default function EmailOtpScreen() {
     setLoading(true);
     try {
       await verifyEmailCode(email, code.trim());
-      router.replace("/");
+      // Close login, email-recovery and this screen: swiping back can't return to them.
+      finishSignIn(router, 3, next);
     } catch (err: any) {
       setError(err.message || "Invalid or expired code");
     } finally {
