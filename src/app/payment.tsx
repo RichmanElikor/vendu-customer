@@ -31,8 +31,10 @@ const CARD_PAD_TOP = 22;
 const CARD_PAD_BOTTOM = 18;
 const POLL_EVERY_MS = 3000;
 const POLL_FOR_MS = 90000;
+// The customer closed Paystack's page: check briefly in case they had already paid.
+const POLL_AFTER_CLOSE_MS = 12000;
 
-type Phase = "choose" | "confirming" | "waiting" | "failed" | "expired";
+type Phase = "choose" | "confirming" | "waiting" | "unfinished" | "failed" | "expired";
 
 const METHODS: { id: PaymentMethod; title: string; detail: string; icon: any }[] = [
   { id: "CARD", title: "Card", detail: "Visa, Mastercard, Verve", icon: "card-outline" },
@@ -140,13 +142,16 @@ export default function PaymentScreen() {
     [router]
   );
 
-  // Ask the backend every 3 seconds for up to 90 seconds.
-  const pollStatus = useCallback(async () => {
+  // Ask the backend every 3 seconds, for up to 90 seconds.
+  //   closedEarly: the customer closed Paystack's page; check for 12 seconds only,
+  //   then offer to pay again (a card that was never charged shouldn't wait 90 seconds).
+  const pollStatus = useCallback(async (closedEarly = false) => {
     const ref = reference.current;
     if (!ref) return;
     const run = ++pollRun.current;
     setPhase("confirming");
     const started = Date.now();
+    const limit = closedEarly ? POLL_AFTER_CLOSE_MS : POLL_FOR_MS;
     while (run === pollRun.current) {
       try {
         const s = await getPaymentStatus(ref);
@@ -158,14 +163,14 @@ export default function PaymentScreen() {
       } catch {
         // network blip: keep trying until the time runs out
       }
-      if (Date.now() - started > POLL_FOR_MS) return setPhase("waiting");
+      if (Date.now() - started > limit) return setPhase(closedEarly ? "unfinished" : "waiting");
       await new Promise((r) => setTimeout(r, POLL_EVERY_MS));
     }
   }, [goToConfirmation]);
 
   // Reopened from Paystack with a reference: go straight to confirming.
   useEffect(() => {
-    if (params.reference) pollStatus();
+    if (params.reference) pollStatus(false);
   }, [params.reference, pollStatus]);
 
   async function pay() {
@@ -178,9 +183,9 @@ export default function PaymentScreen() {
       const result = await payForQuote(quote.quoteId, { method, note: params.note || null, returnUrl });
       reference.current = result.reference;
       // Paystack's own checkout handles the card or transfer details; we never see them.
-      await WebBrowser.openAuthSessionAsync(result.authorizationUrl, returnUrl);
-      // Whether the customer finished, closed the window, or is still transferring: ask the backend.
-      pollStatus();
+      const browser = await WebBrowser.openAuthSessionAsync(result.authorizationUrl, returnUrl);
+      // Came back through Paystack's redirect: confirm normally. Closed the page: check briefly.
+      pollStatus(browser.type !== "success");
     } catch (err) {
       const e = err as ApiError;
       if ((e.code === "PRICE_CHANGED" || e.code === "QUOTE_EXPIRED") && e.data?.quote) {
@@ -320,6 +325,11 @@ export default function PaymentScreen() {
                 Bank transfers can take a few minutes. Your order starts automatically once the money arrives, and you
                 won't be charged twice.
               </StatusPanel>
+            ) : phase === "unfinished" ? (
+              <StatusPanel icon={<Ionicons name="alert-circle-outline" size={38} color={colors.purple} />} title="Payment not finished">
+                The payment page was closed before we got your money. If you didn't pay, nothing was taken: tap Pay again. If
+                you sent a transfer, tap Check again in a minute.
+              </StatusPanel>
             ) : phase === "failed" ? (
               <StatusPanel icon={<Ionicons name="close-circle" size={40} color="#B42318" />} title="Payment didn't go through">
                 No money was taken. You can try again with the same or a different method.
@@ -364,9 +374,20 @@ export default function PaymentScreen() {
                   Secured by Paystack
                 </Text>
               </>
+            ) : phase === "unfinished" ? (
+              <View style={styles.twoButtons}>
+                <Pressable
+                  style={[styles.payBtn, { flex: 1 }]}
+                  onPress={() => (quote ? setPhase("choose") : backToCheckout())}>
+                  <Text style={styles.payText}>Pay again</Text>
+                </Pressable>
+                <Pressable style={styles.secondaryBtn} onPress={() => pollStatus(false)}>
+                  <Text style={styles.secondaryText}>Check again</Text>
+                </Pressable>
+              </View>
             ) : phase === "waiting" ? (
               <View style={styles.twoButtons}>
-                <Pressable style={[styles.payBtn, { flex: 1 }]} onPress={pollStatus}>
+                <Pressable style={[styles.payBtn, { flex: 1 }]} onPress={() => pollStatus(false)}>
                   <Text style={styles.payText}>Check again</Text>
                 </Pressable>
                 <Pressable style={styles.secondaryBtn} onPress={() => router.replace("/orders")}>

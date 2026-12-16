@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useCart } from "../context/CartContext";
@@ -20,12 +20,24 @@ export default function OrderConfirmationScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Android back button: home, never back to the payment screen.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      leaveTo("/");
+      return true;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const fee = Number(deliveryFee || 0);
 
-  // Leave the checkout and payment screens behind, so Back doesn't return to them.
+  // Back to the home page that's already open (checkout, payment and this screen
+  // are closed), then on to the orders page if asked. Back can't return to payment.
   function leaveTo(path: "/orders" | "/") {
     if (router.canDismiss()) router.dismissAll();
-    router.replace(path);
+    else router.replace("/");
+    if (path === "/orders") router.push("/orders");
   }
 
   return (

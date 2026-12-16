@@ -26,6 +26,8 @@ export default function RootLayout() {
             <Stack.Screen name="index" options={{ gestureEnabled: false }} />
             {/* Checkout: no swipe back. The X button cancels the checkout, the bag icon edits the cart. */}
             <Stack.Screen name="checkout" options={{ gestureEnabled: false, fullScreenGestureEnabled: false }} />
+            {/* Paid: no swiping back to the payment screen. */}
+            <Stack.Screen name="order-confirmation" options={{ gestureEnabled: false, fullScreenGestureEnabled: false }} />
           </Stack>
         </CartProvider>
       </LocationProvider>

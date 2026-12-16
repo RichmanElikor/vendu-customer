@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { Image } from "expo-image";
-import { useFocusEffect, useRouter } from "expo-router";
+import { Href, useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiRequest } from "../api/client";
@@ -20,6 +20,7 @@ import { colors, formatNaira, formatQty } from "../constants/vendu";
 import { goHome } from "../navigation/flow";
 
 type Status =
+  | "PENDING_PAYMENT"
   | "PLACED"
   | "CONFIRMED"
   | "PREPARING"
@@ -50,9 +51,12 @@ type Order = {
   market: string | null;
   rider: { name: string; phone: string | null } | null;
   items: OrderItem[];
+  quoteId?: string | null; // set while the order is waiting for payment
+  payBy?: string | null; // unpaid orders are cancelled after this time
 };
 
 const STATUS: Record<Status, { label: string; bg: string; fg: string }> = {
+  PENDING_PAYMENT: { label: "Awaiting payment", bg: "#FFF4E0", fg: "#8A4B00" },
   PLACED: { label: "Waiting for vendor", bg: "#FEF3C7", fg: "#92400E" },
   CONFIRMED: { label: "Confirmed", bg: "#EDE7FB", fg: "#3B1A78" },
   PREPARING: { label: "Being packed", bg: "#EDE7FB", fg: "#3B1A78" },
@@ -94,7 +98,13 @@ function unitText(i: OrderItem) {
   return `${i.unitLabel}${i.unitDetail ? ` · ${i.unitDetail}` : ""} of `;
 }
 
+function clock(iso: string) {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 function statusLine(o: Order) {
+  if (o.status === "PENDING_PAYMENT") return o.payBy ? `Pay by ${clock(o.payBy)} or it will be cancelled` : "Not paid yet";
   if (o.status === "PLACED") return "Waiting for the vendor to confirm";
   if (o.etaMinutes != null && o.etaMinutes > 0) return `Arriving in about ${o.etaMinutes} min`;
   return "";
@@ -157,11 +167,13 @@ function FeaturedCard({
   onOpen,
   onReorder,
   onRebook,
+  onPay,
 }: {
   order: Order;
   onOpen: () => void;
   onReorder: () => void;
   onRebook: () => void;
+  onPay: () => void;
 }) {
   const line = isActive(order.status) ? statusLine(order) : "";
   const price = order.status === "CANCELLED" ? 0 : order.totalPrice;
@@ -186,11 +198,20 @@ function FeaturedCard({
           <Text style={styles.price}>{formatNaira(price, false)}</Text>
         </View>
       </Pressable>
-      <View style={styles.chips}>
-        <Chip label="View" onPress={onOpen} />
-        <Chip label="Re-Order" onPress={onReorder} />
-        <Chip label="Rebook" onPress={onRebook} />
-      </View>
+      {order.status === "PENDING_PAYMENT" ? (
+        <View style={styles.chips}>
+          <Pressable onPress={onPay} style={[styles.chip, styles.chipPay]}>
+            <Text style={[styles.chipText, { color: colors.white }]}>Complete payment</Text>
+          </Pressable>
+          <Chip label="View" onPress={onOpen} />
+        </View>
+      ) : (
+        <View style={styles.chips}>
+          <Chip label="View" onPress={onOpen} />
+          <Chip label="Re-Order" onPress={onReorder} />
+          <Chip label="Rebook" onPress={onRebook} />
+        </View>
+      )}
     </View>
   );
 }
@@ -199,10 +220,12 @@ function OrderDetails({
   order,
   onClose,
   onReorder,
+  onPay,
 }: {
   order: Order;
   onClose: () => void;
   onReorder: () => void;
+  onPay: () => void;
 }) {
   const st = STATUS[order.status] ?? STATUS.PLACED;
   const live = isActive(order.status);
@@ -267,9 +290,15 @@ function OrderDetails({
           <Text style={styles.totalLabel}>Total</Text>
           <Text style={styles.totalValue}>{formatNaira(order.totalPrice)}</Text>
         </View>
-        <Pressable style={styles.bigBtn} onPress={onReorder}>
-          <Text style={styles.bigBtnText}>Re-Order</Text>
-        </Pressable>
+        {order.status === "PENDING_PAYMENT" ? (
+          <Pressable style={styles.bigBtn} onPress={onPay}>
+            <Text style={styles.bigBtnText}>Complete payment</Text>
+          </Pressable>
+        ) : (
+          <Pressable style={styles.bigBtn} onPress={onReorder}>
+            <Text style={styles.bigBtnText}>Re-Order</Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -366,6 +395,16 @@ export default function OrdersScreen() {
     }
   }
 
+  // An order that wasn't paid yet: open the payment screen for it.
+  function payFor(order: Order) {
+    if (!order.quoteId) {
+      flash("This order can't be paid any more. Please check out again.");
+      return;
+    }
+    setSheetOpen(false);
+    router.push({ pathname: "/payment", params: { quoteId: order.quoteId } } as unknown as Href);
+  }
+
   const visible = orders.filter((o) =>
     filter === "ALL" ? true : filter === "ACTIVE" ? isActive(o.status) : o.status === filter
   );
@@ -424,6 +463,7 @@ export default function OrdersScreen() {
           onOpen={() => openSheet(first.id)}
           onReorder={() => reorder(first)}
           onRebook={() => reorder(first, true)}
+          onPay={() => payFor(first)}
         />
         <View style={{ marginTop: 4 }}>
           {rest.map((o, idx) => (
@@ -505,6 +545,7 @@ export default function OrdersScreen() {
             order={shown}
             onClose={() => setSheetOpen(false)}
             onReorder={() => reorder(shown)}
+            onPay={() => payFor(shown)}
           />
         ) : null}
       </BottomSheet>
@@ -541,6 +582,7 @@ const styles = StyleSheet.create({
   chips: { flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   chip: { height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: "#EFEFF1", alignItems: "center", justifyContent: "center" },
   chipText: { fontSize: 13, fontWeight: "800", color: colors.ink },
+  chipPay: { backgroundColor: colors.purple },
 
   // list rows
   row: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 16 },

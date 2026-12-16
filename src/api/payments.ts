@@ -25,6 +25,13 @@ export type MissingItem = {
   estimatePrice: number | null;
 };
 
+export type QuoteRider = {
+  id: string;
+  name: string;
+  distanceKm: number | null; // from the rider to the market
+  etaMinutes: number | null; // to reach the market
+};
+
 export type CustomerQuote = {
   sessionId: string;
   quoteId: string;
@@ -40,6 +47,10 @@ export type CustomerQuote = {
   total: number;
   priceFlagged: boolean;
   quotesRemaining: number;
+  // The rider matched with this checkout, nearest to the market. null: no rider is
+  // free near the market yet (Payment stays off until one is found).
+  rider?: QuoteRider | null;
+  riderSearchesRemaining?: number;
   missing?: MissingItem[]; // empty when the vendor has the whole cart
   coverage?: number; // share of the cart this vendor has (1 = everything; at least 0.7)
   status?: string;

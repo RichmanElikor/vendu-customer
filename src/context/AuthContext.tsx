@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, ReactNode } from "react";
-import { apiRequest, setAuthToken } from "../api/client";
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { apiRequest, setAuthToken, setUnauthorizedHandler } from "../api/client";
 
 type User = {
   id: string;
@@ -23,18 +24,48 @@ type AuthContextType = {
   logout: () => void;
 };
 
-// createContext needs a default value — this one is only ever used if a
-// screen tries to read the context OUTSIDE the Provider, which shouldn't
-// happen once we wrap the whole app correctly in the next step.
+// The sign-in is saved on the phone, so customers stay signed in when the app
+// closes (e.g. to come back and track an order).
+const SESSION_KEY = "vendu_session";
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [restoring, setRestoring] = useState(true);
+
+  // On app start: put back the saved sign-in, if there is one.
+  useEffect(() => {
+    (async () => {
+      try {
+        const saved = await AsyncStorage.getItem(SESSION_KEY);
+        if (saved) {
+          const { token, user: savedUser } = JSON.parse(saved);
+          if (token && savedUser) {
+            setAuthToken(token);
+            setUser(savedUser);
+          }
+        }
+      } catch {
+        // unreadable: start signed out
+      } finally {
+        setRestoring(false);
+      }
+    })();
+  }, []);
+
+  // The server rejected the saved sign-in (expired): sign out.
+  useEffect(() => {
+    setUnauthorizedHandler(() => logout());
+    return () => setUnauthorizedHandler(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Every sign-in route answers with { token, user }.
   function signIn(data: { token: string; user: User }) {
     setAuthToken(data.token);
     setUser(data.user);
+    AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ token: data.token, user: data.user })).catch(() => {});
   }
 
   async function login(email: string, password: string) {
@@ -91,7 +122,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   function logout() {
     setAuthToken(null);
     setUser(null);
+    AsyncStorage.removeItem(SESSION_KEY).catch(() => {});
   }
+
+  // Wait for the saved sign-in before showing any screen (the splash screen covers
+  // this), so pages never flash "Log in" for a customer who is signed in.
+  if (restoring) return null;
 
   return (
     <AuthContext.Provider

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Animated, Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { Redirect, useFocusEffect, useRouter } from "expo-router";
+import { Alert, Animated, Pressable, StyleSheet, Text, View } from "react-native";
+import { Href, Redirect, useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import { useLocation } from "../context/LocationContext";
@@ -15,19 +14,18 @@ import Hero, { useHeroMetrics } from "../components/home/Hero";
 import FloatingNav from "../components/FloatingNav";
 
 type Market = { id: string; name: string; latitude: number; longitude: number; distanceKm: number | null };
-type OrderItem = {
-  id: string;
-  quantity: number;
-  unitPrice: string | number;
-  vendorListing?: { product?: { name: string; description?: string | null; imageUrl?: string | null } };
-};
+// The customer's orders, as GET /orders returns them (see orderView.js on the backend).
+// Home only needs the status (hero text) and the market (route on the map).
 type ActiveOrder = {
   id: string;
   status: string;
-  items: OrderItem[];
-  market?: { name: string; latitude: number; longitude: number } | null;
-  rider?: { user?: { name: string; phone?: string | null } } | null;
+  market: string | null;
+  marketLocation: { latitude: number; longitude: number } | null;
+  quoteId?: string | null; // only while waiting for payment
 };
+
+// Paid and on its way: the hero shows its status and the map its route.
+const IN_PROGRESS = ["PLACED", "CONFIRMED", "PREPARING", "READY", "PICKED_UP"];
 
 const DEFAULT_COPY = {
   tagline: "Fresh from Port Harcourt's markets",
@@ -39,7 +37,7 @@ function heroCopy(order: ActiveOrder | null) {
   if (!order) return DEFAULT_COPY;
   switch (order.status) {
     case "PLACED":
-      return { tagline: "We're lining up your order", headline: "Waiting for\nthe vendor", chip: "Finding vendor" };
+      return { tagline: "Paid. Your rider is heading to the market", headline: "Waiting for\nthe vendor", chip: "Waiting for vendor" };
     case "CONFIRMED":
       return { tagline: "Your vendor accepted", headline: "Getting your\norder ready", chip: "Confirmed" };
     case "PREPARING":
@@ -53,13 +51,6 @@ function heroCopy(order: ActiveOrder | null) {
   }
 }
 
-const STEPS = ["Confirmed", "Packed", "On the way", "Delivered"];
-
-function stepsDone(status: string) {
-  const map: Record<string, number> = { PLACED: 0, CONFIRMED: 1, PREPARING: 1, READY: 2, PICKED_UP: 3, DELIVERED: 4 };
-  return map[status] ?? 0;
-}
-
 const BUNDLES = [
   { id: "egusi", title: "Pot of Egusi Soup", feeds: 4, total: 15000, extra: 5, bg: colors.lavender, ink: colors.purpleDark, accent: colors.purple },
   { id: "pepper", title: "Pepper Soup", feeds: 4, total: 10000, extra: 4, bg: colors.green50, ink: colors.greenInk, accent: colors.greenInk },
@@ -70,47 +61,6 @@ const HOW_IT_WORKS = [
   { n: 2, title: "We confirm the price", sub: "A quick check, so you never overpay." },
   { n: 3, title: "A rider brings it", sub: "Follow your order to your door." },
 ];
-
-function Thumb({ name, imageUrl }: { name: string; imageUrl?: string | null }) {
-  if (imageUrl)
-    return <Image source={{ uri: imageUrl }} style={[styles.thumb, styles.thumbFallback]} contentFit="cover" cachePolicy="memory-disk" transition={120} />;
-  return (
-    <View style={[styles.thumb, styles.thumbFallback]}>
-      <Text style={styles.thumbInitial}>{name.charAt(0).toUpperCase()}</Text>
-    </View>
-  );
-}
-
-function ItemRow({
-  name,
-  sub,
-  price,
-  imageUrl,
-  last,
-  onPress,
-}: {
-  name: string;
-  sub: string;
-  price: number | string;
-  imageUrl?: string | null;
-  last: boolean;
-  onPress?: () => void;
-}) {
-  return (
-    <Pressable onPress={onPress} style={[styles.row, !last && styles.rowDivider]}>
-      <Thumb name={name} imageUrl={imageUrl} />
-      <View style={{ flex: 1 }}>
-        <Text style={styles.rowName} numberOfLines={1}>
-          {name}
-        </Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
-          {sub}
-        </Text>
-      </View>
-      <Text style={styles.rowPrice}>{formatNaira(price)}</Text>
-    </Pressable>
-  );
-}
 
 function SectionHeader({ title, subtitle, action, onAction }: { title: string; subtitle?: string; action?: string; onAction?: () => void }) {
   return (
@@ -124,37 +74,6 @@ function SectionHeader({ title, subtitle, action, onAction }: { title: string; s
           <Text style={styles.sectionAction}>{action}</Text>
         </Pressable>
       ) : null}
-    </View>
-  );
-}
-
-function RiderCard({ order }: { order: ActiveOrder }) {
-  const rider = order.rider?.user;
-  const done = stepsDone(order.status);
-  return (
-    <View style={styles.riderCard}>
-      <View style={styles.riderTop}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{rider ? rider.name.charAt(0).toUpperCase() : "?"}</Text>
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.riderName}>{rider ? rider.name : "Finding a rider…"}</Text>
-          <Text style={styles.riderSub}>{rider ? "Your rider" : "We'll show them here"}</Text>
-        </View>
-        {rider?.phone ? (
-          <Pressable style={styles.callBtn} onPress={() => Linking.openURL(`tel:${rider.phone}`)} accessibilityLabel="Call rider">
-            <Ionicons name="call-outline" size={22} color="#fff" />
-          </Pressable>
-        ) : null}
-      </View>
-      <View style={styles.stepsRow}>
-        {STEPS.map((label, i) => (
-          <View key={label} style={{ flex: 1 }}>
-            <View style={[styles.stepBar, i < done && styles.stepBarOn]} />
-            <Text style={[styles.stepLabel, i === done - 1 && styles.stepLabelOn]}>{label}</Text>
-          </View>
-        ))}
-      </View>
     </View>
   );
 }
@@ -179,6 +98,7 @@ export default function HomeScreen() {
   const [retryKey, setRetryKey] = useState(0);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [activeOrder, setActiveOrder] = useState<ActiveOrder | null>(null);
+  const [unpaidOrder, setUnpaidOrder] = useState<ActiveOrder | null>(null);
 
   const hasAddress = !!deliveryAddress;
   const lat = deliveryAddress?.latitude;
@@ -223,16 +143,17 @@ export default function HomeScreen() {
     useCallback(() => {
       if (!user) {
         setActiveOrder(null);
+        setUnpaidOrder(null);
         return;
       }
       let cancelled = false;
       async function load() {
         try {
-          const orders = await apiRequest("/orders");
-          const active = Array.isArray(orders)
-            ? orders.find((o: ActiveOrder) => !["DELIVERED", "CANCELLED"].includes(o.status))
-            : null;
-          if (!cancelled) setActiveOrder(active ?? null);
+          const orders: ActiveOrder[] = await apiRequest("/orders?limit=20");
+          const list = Array.isArray(orders) ? orders : [];
+          if (cancelled) return;
+          setActiveOrder(list.find((o) => IN_PROGRESS.includes(o.status)) ?? null);
+          setUnpaidOrder(list.find((o) => o.status === "PENDING_PAYMENT" && o.quoteId) ?? null);
         } catch {
           // keep whatever we showed last
         }
@@ -267,8 +188,15 @@ export default function HomeScreen() {
 
   const copy = heroCopy(activeOrder);
   const customer = lat != null && lng != null ? { latitude: lat, longitude: lng } : null;
-  const orderMarket = activeOrder?.market
-    ? [{ id: "order-market", name: activeOrder.market.name, latitude: activeOrder.market.latitude, longitude: activeOrder.market.longitude }]
+  const orderMarket = activeOrder?.marketLocation
+    ? [
+        {
+          id: "order-market",
+          name: activeOrder.market ?? "Market",
+          latitude: activeOrder.marketLocation.latitude,
+          longitude: activeOrder.marketLocation.longitude,
+        },
+      ]
     : null;
   const mapMarkets = orderMarket ?? markets.slice(0, 3);
 
@@ -295,22 +223,18 @@ export default function HomeScreen() {
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingTop: heroMax + 24, paddingHorizontal: 22, paddingBottom: 170 }}>
-        {activeOrder ? (
-          <View>
-            <RiderCard order={activeOrder} />
-            <SectionHeader title="In this delivery" />
-            {activeOrder.items.map((item, i) => (
-              <ItemRow
-                key={item.id}
-                name={item.vendorListing?.product?.name ?? "Item"}
-                sub={`Qty ${item.quantity}`}
-                price={Number(item.unitPrice) * item.quantity}
-                imageUrl={item.vendorListing?.product?.imageUrl}
-                last={i === activeOrder.items.length - 1}
-              />
-            ))}
-            <View style={{ height: 8 }} />
-          </View>
+        {/* An order that was started but not paid: finish paying it. */}
+        {unpaidOrder ? (
+          <Pressable
+            style={styles.unpaid}
+            onPress={() => router.push({ pathname: "/payment", params: { quoteId: unpaidOrder.quoteId } } as unknown as Href)}>
+            <Ionicons name="card-outline" size={22} color="#8A4B00" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.unpaidTitle}>Your order isn't paid yet</Text>
+              <Text style={styles.unpaidSub}>Tap to complete payment before it's cancelled</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color="#8A4B00" />
+          </Pressable>
         ) : null}
 
         <SectionHeader title="Fresh picks for you" action="See all" onAction={() => router.push("/order")} />
@@ -399,6 +323,17 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  unpaid: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: "#FFF4E0",
+    borderRadius: 18,
+    padding: 14,
+    marginBottom: 16,
+  },
+  unpaidTitle: { fontSize: 15, fontWeight: "800", color: "#8A4B00" },
+  unpaidSub: { fontSize: 13, color: "#8A4B00", marginTop: 2 },
   screen: { flex: 1, backgroundColor: "#fff" },
   sectionHeader: { flexDirection: "row", alignItems: "flex-start", marginTop: 22, marginBottom: 8 },
   sectionTitle: { fontSize: 20, fontWeight: "800", color: colors.ink },
@@ -415,28 +350,6 @@ const styles = StyleSheet.create({
     zIndex: 120,
   },
   noticeText: { color: colors.white, fontSize: 14, fontWeight: "600" },
-
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10 },
-  rowDivider: { borderBottomWidth: 1, borderBottomColor: colors.line },
-  thumb: { width: 50, height: 50, borderRadius: 25 },
-  thumbFallback: { backgroundColor: colors.lavender, alignItems: "center", justifyContent: "center" },
-  thumbInitial: { fontSize: 20, fontWeight: "800", color: colors.purple },
-  rowName: { fontSize: 16, fontWeight: "700", color: colors.ink },
-  rowSub: { fontSize: 13, color: colors.muted, marginTop: 1 },
-  rowPrice: { fontSize: 15, fontWeight: "800", color: colors.ink },
-
-  riderCard: { backgroundColor: colors.lavender, borderRadius: 24, padding: 16 },
-  riderTop: { flexDirection: "row", alignItems: "center", gap: 12 },
-  avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.purpleDark, alignItems: "center", justifyContent: "center" },
-  avatarText: { color: "#fff", fontSize: 20, fontWeight: "800" },
-  riderName: { fontSize: 17, fontWeight: "800", color: colors.ink },
-  riderSub: { fontSize: 13, color: colors.muted },
-  callBtn: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.purple, alignItems: "center", justifyContent: "center" },
-  stepsRow: { flexDirection: "row", gap: 8, marginTop: 16 },
-  stepBar: { height: 6, borderRadius: 3, backgroundColor: "#D9CCF0", marginBottom: 8 },
-  stepBarOn: { backgroundColor: colors.purple },
-  stepLabel: { fontSize: 12, color: colors.muted },
-  stepLabelOn: { color: colors.ink, fontWeight: "800" },
 
   bundle: { width: 240, borderRadius: 24, padding: 18 },
   bundleTitle: { fontSize: 17, fontWeight: "800" },

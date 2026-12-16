@@ -9,7 +9,7 @@ import { useLocation } from "../context/LocationContext";
 import { colors, formatNaira } from "../constants/vendu";
 import { ApiError } from "../api/client";
 import { CustomerQuote } from "../api/payments";
-import { Market, declineQuote, fetchMarkets, nextVendor, startCheckout, updateCart } from "../api/checkoutQuote";
+import { Market, declineQuote, fetchMarkets, nextRider, nextVendor, startCheckout, updateCart } from "../api/checkoutQuote";
 import {
   addressKeyOf,
   cartKeyOf,
@@ -24,6 +24,7 @@ import { Box, Dashes, GAP, Notch, TicketBackground } from "../components/ticket/
 import { NOT_AVAILABLE_MESSAGE, PriceCompareSheet } from "../components/checkout/PriceCompareSheet";
 import { VendorMessageSheet } from "../components/checkout/VendorMessageSheet";
 import { MarketPickerSheet } from "../components/checkout/MarketPickerSheet";
+import { ReloadChoiceSheet } from "../components/checkout/ReloadChoiceSheet";
 
 const CARD_PAD_TOP = 22;
 
@@ -95,6 +96,8 @@ export default function CheckoutScreen() {
   const [compareOpen, setCompareOpen] = useState(false);
   const [messageOpen, setMessageOpen] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
+  const [reloadOpen, setReloadOpen] = useState(false); // reload button: vendor or rider?
+  const [riderSearching, setRiderSearching] = useState(false); // "another rider" in progress
   const [markets, setMarkets] = useState<Market[]>([]);
   const [marketsLoading, setMarketsLoading] = useState(false);
 
@@ -126,7 +129,20 @@ export default function CheckoutScreen() {
   const sessionRef = useRef<string | null>(restored?.quote.sessionId ?? null);
   const pricedCartKey = useRef<string | null>(restored ? cartKey : null);
 
+  // The last quote shown, to tell the customer when the delivery fee changed
+  // (a new vendor in another market means a new delivery distance).
+  const lastShown = useRef<CustomerQuote | null>(restored?.quote ?? null);
+
   function showQuote(q: CustomerQuote, forCartKey: string) {
+    const prev = lastShown.current;
+    if (prev && prev.sessionId === q.sessionId && prev.riderFee !== q.riderFee) {
+      flash(
+        prev.market.id !== q.market.id
+          ? `This vendor is at ${q.market.name}, so the delivery fee is now ${formatNaira(q.riderFee)}`
+          : `The delivery fee is now ${formatNaira(q.riderFee)}`
+      );
+    }
+    lastShown.current = q;
     setQuote(q);
     setUnavailable(null);
     sessionRef.current = q.sessionId;
@@ -303,12 +319,25 @@ export default function CheckoutScreen() {
   const marketName = quote?.market.name ?? market?.name ?? null;
   const busy = searching || repricing;
   const vendorName = quote?.vendor.name ?? unavailable?.vendorName ?? null;
-  const canPay = !!quote && !busy && !unavailable;
+  // Paying needs both: the vendor's price and a rider heading to the market.
+  const canPay = !!quote && !busy && !unavailable && !!quote.rider && !riderSearching;
   const missingCount = !busy && !unavailable ? quote?.missing?.length ?? 0 : 0;
   const missingUnitIds = unavailable ? unavailable.missingUnitIds : quote?.missing?.map((m) => m.unitId) ?? [];
 
-  // The reload button: the next vendor, for the current cart.
+  // The reload button: choose to search again for the vendor or the rider.
   function reload() {
+    if (busy || riderSearching) return;
+    if (!sessionRef.current || !quote || unavailable) {
+      reloadVendor(); // nothing to choose yet: look for a vendor (and rider)
+      return;
+    }
+    setReloadOpen(true);
+  }
+
+  // The next vendor, for the current cart. A vendor in another market gets a rider
+  // near that market and a new delivery fee.
+  function reloadVendor() {
+    setReloadOpen(false);
     if (busy) return;
     if (!sessionRef.current) {
       startNew(market?.id ?? null);
@@ -317,6 +346,23 @@ export default function CheckoutScreen() {
     const session = sessionRef.current;
     const current = unavailable ? null : quote; // nothing to fall back to if the vendor can't supply the cart
     runSearch(() => nextVendor(session, lines()), cartKey, current);
+  }
+
+  // The next nearest free rider to the same market. Vendor and prices stay the same.
+  async function reloadRider() {
+    setReloadOpen(false);
+    const session = sessionRef.current;
+    if (!session || !quote || riderSearching) return;
+    setRiderSearching(true);
+    try {
+      showQuote(await nextRider(session), pricedCartKey.current ?? cartKey);
+    } catch (err) {
+      const e = err as ApiError;
+      if (e.data?.quote) showQuote(e.data.quote, pricedCartKey.current ?? cartKey);
+      flash(e.message || "Couldn't find another rider right now");
+    } finally {
+      setRiderSearching(false);
+    }
   }
 
   // Bag icon → Edit: the order page with the cart up, to add or change items.
@@ -526,6 +572,42 @@ export default function CheckoutScreen() {
               </>
             )}
 
+            {/* Rider — found together with the vendor: the nearest free rider to the market */}
+            <Text style={styles.label}>Rider</Text>
+            {searching || riderSearching ? (
+              <View style={styles.rowBetween}>
+                <View style={[styles.rowStart, { flexShrink: 1 }]}>
+                  <ActivityIndicator size="small" color={colors.purple} />
+                  <Text style={styles.searchingText} numberOfLines={1}>
+                    Looking for rider…
+                  </Text>
+                </View>
+                <SearchingBar style={{ width: 64 }} segment={0.5} />
+              </View>
+            ) : quote?.rider && !unavailable ? (
+              <View style={styles.rowStart}>
+                <View style={styles.riderDot}>
+                  <Ionicons name="bicycle" size={16} color={colors.purple} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.value} numberOfLines={1}>
+                    {quote.rider.name}
+                  </Text>
+                  <Text style={styles.riderMeta} numberOfLines={1}>
+                    {quote.rider.distanceKm != null ? `${quote.rider.distanceKm} km from market` : "Near the market"}
+                    {quote.rider.etaMinutes != null ? ` · ~${quote.rider.etaMinutes} min` : ""}
+                  </Text>
+                </View>
+              </View>
+            ) : quote && !unavailable ? (
+              <Pressable style={styles.warn} onPress={reloadRider}>
+                <Ionicons name="alert-circle" size={16} color="#B42318" />
+                <Text style={styles.warnText}>No rider is free near the market yet. Tap to look again.</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.value}>—</Text>
+            )}
+
             {/* Rider fee — paid to the rider on delivery */}
             <Text style={styles.label}>Delivery fee</Text>
             <View style={styles.rowBetween}>
@@ -541,10 +623,10 @@ export default function CheckoutScreen() {
               <Text style={styles.payText}>Payment</Text>
             </Pressable>
             <Pressable
-              style={[styles.reloadBtn, busy && { opacity: 0.5 }]}
-              disabled={busy}
+              style={[styles.reloadBtn, (busy || riderSearching) && { opacity: 0.5 }]}
+              disabled={busy || riderSearching}
               onPress={reload}
-              accessibilityLabel="Find another vendor">
+              accessibilityLabel="Search again for the vendor or rider">
               <Ionicons name="reload" size={26} color={colors.ink} />
             </Pressable>
           </View>
@@ -573,7 +655,7 @@ export default function CheckoutScreen() {
         missingUnitIds={missingUnitIds}
         vendorName={vendorName}
         onEdit={editCart}
-        onReload={reload}
+        onReload={reloadVendor}
         reloadDisabled={busy}
       />
       <VendorMessageSheet
@@ -582,6 +664,15 @@ export default function CheckoutScreen() {
         vendorName={vendorName ?? "vendor"}
         initialText={note}
         onSend={sendNote}
+      />
+      <ReloadChoiceSheet
+        visible={reloadOpen}
+        onClose={() => setReloadOpen(false)}
+        onVendor={reloadVendor}
+        onRider={reloadRider}
+        vendorsLeft={quote?.quotesRemaining ?? null}
+        ridersLeft={quote?.riderSearchesRemaining ?? null}
+        hasRider={!!quote?.rider}
       />
       <MarketPickerSheet
         visible={marketOpen}
@@ -692,6 +783,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     backgroundColor: "#FEECEB",
   },
+  riderDot: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.lavender, alignItems: "center", justifyContent: "center" },
+  riderMeta: { fontSize: 13, color: colors.muted, marginTop: 1 },
   warnText: { fontSize: 13, fontWeight: "600", color: "#B42318", flexShrink: 1 },
 
   track: { height: 4, borderRadius: 2, backgroundColor: colors.line, overflow: "hidden" },

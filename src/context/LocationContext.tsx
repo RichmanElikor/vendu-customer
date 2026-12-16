@@ -40,9 +40,11 @@ function metresBetween(aLat: number, aLng: number, bLat: number, bLng: number) {
 
 // A short, readable address from the phone's reverse geocode,
 // e.g. "12 Chikwe Street, Rumuokwuta, Port Harcourt".
-export function describePlace(place: Location.LocationGeocodedAddress | undefined) {
-  if (!place) return "Current location";
-  const isPlusCode = (s?: string | null) => !!s && /^[A-Z0-9]{4,}\+[A-Z0-9]{2,}/i.test(s);
+// detailed = false when the phone only knew the area (e.g. just "Obia/Akpor").
+const isPlusCode = (s?: string | null) => !!s && /^[A-Z0-9]{4,}\+[A-Z0-9]{2,}/i.test(s);
+
+function fromPhone(place: Location.LocationGeocodedAddress | undefined): { text: string; detailed: boolean } | null {
+  if (!place) return null;
 
   // Android gives a full formatted address: keep its first parts.
   if (place.formattedAddress && !isPlusCode(place.formattedAddress)) {
@@ -50,19 +52,50 @@ export function describePlace(place: Location.LocationGeocodedAddress | undefine
       .split(",")
       .map((p) => p.trim())
       .filter((p) => p && !/^\d{5,6}$/.test(p) && p !== "Nigeria" && !isPlusCode(p));
-    if (parts.length > 0) return parts.slice(0, 3).join(", ");
+    if (parts.length >= 2) return { text: parts.slice(0, 3).join(", "), detailed: true };
   }
 
   const street = [place.streetNumber, place.street].filter(Boolean).join(" ");
-  const parts = [
-    isPlusCode(place.name) || place.name === place.streetNumber ? null : place.name,
-    street || null,
-    place.district,
-    place.city,
-    place.subregion, // LGA, only as a last resort (e.g. "Obia/Akpor")
-  ].filter((p): p is string => !!p && !isPlusCode(p));
+  const name = isPlusCode(place.name) || place.name === place.streetNumber || place.name === place.subregion ? null : place.name;
+  const detailed = !!(street || name || place.district);
+  const parts = [name, street || null, place.district, place.city, place.subregion].filter(
+    (p): p is string => !!p && !isPlusCode(p)
+  );
   const unique = Array.from(new Set(parts));
-  return unique.length > 0 ? unique.slice(0, 3).join(", ") : "Current location";
+  return unique.length > 0 ? { text: unique.slice(0, 3).join(", "), detailed } : null;
+}
+
+// OpenStreetMap's free reverse geocoder. Used when the phone only knows the area,
+// which happens often for Port Harcourt streets on iPhones.
+async function fromOpenStreetMap(latitude: number, longitude: number): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${latitude}&lon=${longitude}`,
+      { headers: { "User-Agent": "VenduApp/1.0 (delivery address)", "Accept-Language": "en" } }
+    );
+    if (!res.ok) return null;
+    const a = (await res.json())?.address;
+    if (!a) return null;
+    const street = [a.house_number, a.road].filter(Boolean).join(" ");
+    const area = a.suburb || a.neighbourhood || a.quarter || a.village || a.hamlet;
+    const city = a.city || a.town || a.county;
+    const parts = Array.from(new Set([street, area, city].filter(Boolean)));
+    return parts.length >= 2 ? parts.join(", ") : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function describeLocation(latitude: number, longitude: number) {
+  let phone: { text: string; detailed: boolean } | null = null;
+  try {
+    const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
+    phone = fromPhone(place);
+  } catch {
+    // no geocoder (e.g. web): try OpenStreetMap
+  }
+  if (phone?.detailed) return phone.text;
+  return (await fromOpenStreetMap(latitude, longitude)) ?? phone?.text ?? "Current location";
 }
 
 export function LocationProvider({ children }: { children: ReactNode }) {
@@ -97,28 +130,29 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     await AsyncStorage.removeItem(STORAGE_KEY);
   }
 
-  // Sets the delivery address from a GPS position, unless the phone has barely moved.
-  async function applyPosition(latitude: number, longitude: number, force = false) {
+  // Sets the delivery address from a GPS position.
+  //   force:       always use this position (the customer just tapped "Use my current location")
+  //   labelOnly:   the phone hasn't really moved: keep the saved coordinates, only refresh
+  //                the address text (fixes addresses saved as just the area, e.g. "Obia/Akpor")
+  async function applyPosition(latitude: number, longitude: number, { force = false, labelOnly = false } = {}) {
     const prev = current.current;
-    if (
-      !force &&
-      prev?.isLiveLocation &&
+    const barelyMoved =
+      !!prev?.isLiveLocation &&
       prev.latitude != null &&
       prev.longitude != null &&
-      metresBetween(prev.latitude, prev.longitude, latitude, longitude) < MOVE_THRESHOLD_M
-    ) {
-      return;
-    }
-    let address = "Current location";
-    try {
-      const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
-      address = describePlace(place);
-    } catch {
-      // keep "Current location"; the coordinates are what the backend uses
-    }
-    // The customer may have typed an address while we were geocoding: don't overwrite it.
+      metresBetween(prev.latitude, prev.longitude, latitude, longitude) < MOVE_THRESHOLD_M;
+    if (!force && barelyMoved && !labelOnly) return;
+
+    // Keep the saved point when the phone barely moved, so checkout doesn't restart for GPS wobble.
+    const lat = !force && barelyMoved ? (prev!.latitude as number) : latitude;
+    const lng = !force && barelyMoved ? (prev!.longitude as number) : longitude;
+    const address = await describeLocation(lat, lng);
+
+    // The customer may have typed an address while we were looking it up: don't overwrite it.
     if (!force && current.current && !current.current.isLiveLocation) return;
-    await setDeliveryAddress({ address, isLiveLocation: true, latitude, longitude });
+    const now = current.current;
+    if (now && now.address === address && now.latitude === lat && now.longitude === lng) return; // nothing changed
+    await setDeliveryAddress({ address, isLiveLocation: true, latitude: lat, longitude: lng });
   }
 
   async function locateMe(ask = true) {
@@ -126,7 +160,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       const perm = ask ? await Location.requestForegroundPermissionsAsync() : await Location.getForegroundPermissionsAsync();
       if (perm.status !== "granted") return false;
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      await applyPosition(pos.coords.latitude, pos.coords.longitude, true);
+      await applyPosition(pos.coords.latitude, pos.coords.longitude, { force: true });
       return true;
     } catch {
       return false;
@@ -148,9 +182,14 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       try {
         const perm = await Location.getForegroundPermissionsAsync();
         if (perm.status !== "granted" || stopped) return;
+        // The first fix after the app opens also refreshes the address text.
+        let first = true;
         sub = await Location.watchPositionAsync(
           { accuracy: Location.Accuracy.Balanced, distanceInterval: 100, timeInterval: 30000 },
-          (pos) => applyPosition(pos.coords.latitude, pos.coords.longitude)
+          (pos) => {
+            applyPosition(pos.coords.latitude, pos.coords.longitude, { labelOnly: first });
+            first = false;
+          }
         );
         if (stopped) stop();
       } catch {
