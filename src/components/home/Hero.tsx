@@ -49,7 +49,10 @@ export function useHeroMetrics() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const top = insets.top + 6 + TOP_ROW;
-  const mapMax = Math.round(height * 0.225);
+  // The window height can briefly read as tiny (or 0) while the app starts or comes
+  // back from the background. Never let the map's full height drop below a sensible
+  // size, so the scroll animations always run from a smaller number to a bigger one.
+  const mapMax = Math.max(MAP_MIN + 80, Math.round(height * 0.225));
   const heroMax = top + TAG_H + GAP + mapMax + BOTTOM;
   const range = TAG_H + (mapMax - MAP_MIN);
   return { top, mapMax, heroMax, range };

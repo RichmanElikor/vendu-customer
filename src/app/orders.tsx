@@ -58,7 +58,7 @@ type Order = {
 const STATUS: Record<Status, { label: string; bg: string; fg: string }> = {
   PENDING_PAYMENT: { label: "Awaiting payment", bg: "#FFF4E0", fg: "#8A4B00" },
   PLACED: { label: "Waiting for vendor", bg: "#FEF3C7", fg: "#92400E" },
-  CONFIRMED: { label: "Confirmed", bg: "#EDE7FB", fg: "#3B1A78" },
+  CONFIRMED: { label: "Vendor packing", bg: "#EDE7FB", fg: "#3B1A78" },
   PREPARING: { label: "Being packed", bg: "#EDE7FB", fg: "#3B1A78" },
   READY: { label: "Ready for pickup", bg: "#EDE7FB", fg: "#3B1A78" },
   PICKED_UP: { label: "On the way", bg: "#6D28D9", fg: "#FFFFFF" },
@@ -105,7 +105,13 @@ function clock(iso: string) {
 
 function statusLine(o: Order) {
   if (o.status === "PENDING_PAYMENT") return o.payBy ? `Pay by ${clock(o.payBy)} or it will be cancelled` : "Not paid yet";
-  if (o.status === "PLACED") return "Waiting for the vendor to confirm";
+  if (o.status === "PLACED") return "Waiting for the vendor to confirm"; // older orders only
+  if (o.status === "CONFIRMED") {
+    // Paid orders start here: the vendor accepted at checkout and is packing now.
+    return o.etaMinutes != null && o.etaMinutes > 0
+      ? `Vendor is packing · arriving in about ${o.etaMinutes} min`
+      : "Vendor is packing your items";
+  }
   if (o.etaMinutes != null && o.etaMinutes > 0) return `Arriving in about ${o.etaMinutes} min`;
   return "";
 }

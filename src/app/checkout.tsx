@@ -314,13 +314,34 @@ export default function CheckoutScreen() {
     }, [])
   );
 
+  // No rider online right now: keep searching quietly every few seconds (like Bolt),
+  // while Payment stays active. Stops as soon as a rider is found.
+  const waitingForRider = !!quote && !quote.rider && !unavailable && !searching && !repricing;
+  useEffect(() => {
+    if (!waitingForRider) return;
+    const session = sessionRef.current;
+    if (!session) return;
+    const id = searchId.current;
+    const timer = setInterval(async () => {
+      try {
+        const q = await nextRider(session);
+        if (id === searchId.current && q.rider) showQuote(q, pricedCartKey.current ?? cartKey);
+      } catch {
+        // still nobody online: try again on the next tick
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingForRider, quote?.quoteId]);
+
   if (items.length === 0) return null;
 
   const marketName = quote?.market.name ?? market?.name ?? null;
   const busy = searching || repricing;
   const vendorName = quote?.vendor.name ?? unavailable?.vendorName ?? null;
-  // Paying needs both: the vendor's price and a rider heading to the market.
-  const canPay = !!quote && !busy && !unavailable && !!quote.rider && !riderSearching;
+  // Payment never waits for a rider: the nearest rider is matched here (or the nearest
+  // one finishing a delivery, who comes next), and they are sent once it's paid.
+  const canPay = !!quote && !busy && !unavailable && !riderSearching;
   const missingCount = !busy && !unavailable ? quote?.missing?.length ?? 0 : 0;
   const missingUnitIds = unavailable ? unavailable.missingUnitIds : quote?.missing?.map((m) => m.unitId) ?? [];
 
@@ -574,7 +595,8 @@ export default function CheckoutScreen() {
 
             {/* Rider — found together with the vendor: the nearest free rider to the market */}
             <Text style={styles.label}>Rider</Text>
-            {searching || riderSearching ? (
+            {searching || riderSearching || waitingForRider ? (
+              // Still searching. Payment stays active: the rider is sent once one is found.
               <View style={styles.rowBetween}>
                 <View style={[styles.rowStart, { flexShrink: 1 }]}>
                   <ActivityIndicator size="small" color={colors.purple} />
@@ -594,16 +616,14 @@ export default function CheckoutScreen() {
                     {quote.rider.name}
                   </Text>
                   <Text style={styles.riderMeta} numberOfLines={1}>
-                    {quote.rider.distanceKm != null ? `${quote.rider.distanceKm} km from market` : "Near the market"}
-                    {quote.rider.etaMinutes != null ? ` · ~${quote.rider.etaMinutes} min` : ""}
+                    {quote.rider.busy
+                      ? `Finishing a delivery, comes next${quote.rider.etaMinutes != null ? ` · ~${quote.rider.etaMinutes} min to market` : ""}`
+                      : `${quote.rider.distanceKm != null ? `${quote.rider.distanceKm} km from market` : "Near the market"}${
+                          quote.rider.etaMinutes != null ? ` · ~${quote.rider.etaMinutes} min` : ""
+                        }`}
                   </Text>
                 </View>
               </View>
-            ) : quote && !unavailable ? (
-              <Pressable style={styles.warn} onPress={reloadRider}>
-                <Ionicons name="alert-circle" size={16} color="#B42318" />
-                <Text style={styles.warnText}>No rider is free near the market yet. Tap to look again.</Text>
-              </Pressable>
             ) : (
               <Text style={styles.value}>—</Text>
             )}

@@ -7,7 +7,7 @@ import { colors, formatNaira } from "../constants/vendu";
 import { TicketBackground } from "../components/ticket/TicketParts";
 import { forgetCheckout } from "../api/quoteCache";
 
-// Shown once the payment is confirmed and the order has gone to the vendor.
+// Shown once the payment is confirmed: the order is on, the vendor is packing.
 export default function OrderConfirmationScreen() {
   const { orderId, paid, deliveryFee } = useLocalSearchParams<{ orderId: string; paid?: string; deliveryFee?: string }>();
   const router = useRouter();
@@ -47,7 +47,10 @@ export default function OrderConfirmationScreen() {
           <Ionicons name="checkmark" size={40} color={colors.white} />
         </View>
         <Text style={styles.title}>Payment received</Text>
-        <Text style={styles.subtitle}>Your order has gone to the vendor. We'll keep you posted as it moves.</Text>
+        <Text style={styles.subtitle}>
+          Your order is confirmed. The vendor is now selecting and packing your items, and your rider is heading to the
+          market.
+        </Text>
 
         {paid ? (
           <View style={styles.row}>

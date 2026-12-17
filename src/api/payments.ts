@@ -30,6 +30,7 @@ export type QuoteRider = {
   name: string;
   distanceKm: number | null; // from the rider to the market
   etaMinutes: number | null; // to reach the market
+  busy?: boolean; // finishing a delivery: booked to come next, sent as soon as they finish
 };
 
 export type CustomerQuote = {
@@ -47,8 +48,8 @@ export type CustomerQuote = {
   total: number;
   priceFlagged: boolean;
   quotesRemaining: number;
-  // The rider matched with this checkout, nearest to the market. null: no rider is
-  // free near the market yet (Payment stays off until one is found).
+  // The rider matched with this checkout, nearest to the market (busy: finishing a
+  // delivery, comes next). null only when no rider is online: checkout keeps searching.
   rider?: QuoteRider | null;
   riderSearchesRemaining?: number;
   missing?: MissingItem[]; // empty when the vendor has the whole cart

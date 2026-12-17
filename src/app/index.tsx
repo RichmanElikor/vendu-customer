@@ -39,7 +39,8 @@ function heroCopy(order: ActiveOrder | null) {
     case "PLACED":
       return { tagline: "Paid. Your rider is heading to the market", headline: "Waiting for\nthe vendor", chip: "Waiting for vendor" };
     case "CONFIRMED":
-      return { tagline: "Your vendor accepted", headline: "Getting your\norder ready", chip: "Confirmed" };
+      // Paid orders start here: the vendor accepted at checkout and starts packing now.
+      return { tagline: "Paid. Your rider is heading to the market", headline: "Vendor is\npacking your order", chip: "Vendor packing" };
     case "PREPARING":
       return { tagline: "Your vendor is packing", headline: "Almost\nready", chip: "Packing" };
     case "READY":
